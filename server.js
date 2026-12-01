@@ -92,6 +92,20 @@ const BANK_CODE_TO_NAME = {
   '999991': 'PalmPay'
 };
 
+const INTERNATIONAL_PAYOUT_REQUIREMENTS = {
+    USD: { bankName: true, accountBank: false, routingNumber: true, swiftCode: true, address: true },
+    GBP: { bankName: true, accountBank: false, routingNumber: false, swiftCode: true, address: true },
+    EUR: { bankName: true, accountBank: false, routingNumber: false, swiftCode: true, address: true },
+    GHS: { bankName: false, accountBank: true, routingNumber: false, swiftCode: false, address: false, branchCode: true },
+    KES: { bankName: false, accountBank: true, routingNumber: false, swiftCode: false, address: false },
+    ZAR: { bankName: false, accountBank: true, routingNumber: false, swiftCode: false, address: false },
+    UGX: { bankName: false, accountBank: true, routingNumber: false, swiftCode: false, address: false, branchCode: true },
+    TZS: { bankName: false, accountBank: true, routingNumber: false, swiftCode: false, address: false, branchCode: true },
+    RWF: { bankName: false, accountBank: true, routingNumber: false, swiftCode: false, address: false, branchCode: true },
+    XAF: { bankName: false, accountBank: true, routingNumber: false, swiftCode: false, address: false, branchCode: true },
+    XOF: { bankName: false, accountBank: true, routingNumber: false, swiftCode: false, address: false, branchCode: true }
+};
+
 async function createFlutterwaveTransfer(transferDetails) {
     const body = JSON.stringify(transferDetails);
     const responseData = await new Promise((resolve, reject) => {
@@ -1009,27 +1023,38 @@ app.post('/api/register-international-payout', async (req, res) => {
             userId,
             currency,
             account_bank,
+            bank_name,
             account_number,
             routing_number,
             swift_code,
             beneficiary_name,
             beneficiary_address,
-            beneficiary_country
+            beneficiary_country,
+            destination_branch_code
         } = req.body;
-        const supportedCurrencies = ['USD', 'GBP', 'EUR'];
         const normalizedCurrency = String(currency || '').toUpperCase();
         const normalizedAccountBank = String(account_bank || '').trim();
+        const normalizedBankName = String(bank_name || '').trim();
         const normalizedAccountNumber = String(account_number || '').trim();
         const normalizedRoutingNumber = String(routing_number || '').trim();
         const normalizedSwiftCode = String(swift_code || '').trim().toUpperCase();
         const normalizedBeneficiaryName = String(beneficiary_name || '').trim();
         const normalizedBeneficiaryAddress = String(beneficiary_address || '').trim();
         const normalizedBeneficiaryCountry = String(beneficiary_country || '').trim().toUpperCase();
+        const normalizedDestinationBranchCode = String(destination_branch_code || '').trim();
+        const payoutRequirements = INTERNATIONAL_PAYOUT_REQUIREMENTS[normalizedCurrency];
+        const validSwiftCode = /^[A-Z0-9]{8}(?:[A-Z0-9]{3})?$/.test(normalizedSwiftCode);
 
-        if (!userId || !supportedCurrencies.includes(normalizedCurrency) ||
-            !normalizedAccountBank || !normalizedAccountNumber || !normalizedBeneficiaryName ||
-            !normalizedBeneficiaryAddress || !/^[A-Z]{2}$/.test(normalizedBeneficiaryCountry) ||
-            (!normalizedRoutingNumber && !normalizedSwiftCode)) {
+        if (!userId || !payoutRequirements ||
+            !normalizedAccountNumber || !normalizedBeneficiaryName ||
+            !/^[A-Z]{2}$/.test(normalizedBeneficiaryCountry) ||
+            (payoutRequirements.bankName && !normalizedBankName) ||
+            (payoutRequirements.accountBank && !normalizedAccountBank) ||
+            (payoutRequirements.routingNumber && !/^\d{9}$/.test(normalizedRoutingNumber)) ||
+            (payoutRequirements.swiftCode && !validSwiftCode) ||
+            (normalizedSwiftCode && !validSwiftCode) ||
+            (payoutRequirements.address && !normalizedBeneficiaryAddress) ||
+            (payoutRequirements.branchCode && !normalizedDestinationBranchCode)) {
             return res.status(400).json({ error: 'Missing or invalid international payout details.' });
         }
         if (!await requestMatchesUser(req, userId)) {
@@ -1038,12 +1063,14 @@ app.post('/api/register-international-payout', async (req, res) => {
 
         const intlPayoutDetails = {
             account_bank: normalizedAccountBank,
+            bank_name: normalizedBankName,
             account_number: normalizedAccountNumber,
             routing_number: normalizedRoutingNumber || null,
             swift_code: normalizedSwiftCode || null,
             beneficiary_name: normalizedBeneficiaryName,
             beneficiary_address: normalizedBeneficiaryAddress,
             beneficiary_country: normalizedBeneficiaryCountry,
+            destination_branch_code: normalizedDestinationBranchCode || null,
             currency: normalizedCurrency
         };
 
@@ -1052,7 +1079,7 @@ app.post('/api/register-international-payout', async (req, res) => {
             .update({
                 payout_region: 'international',
                 payout_currency: normalizedCurrency,
-                bank_name: normalizedAccountBank,
+                bank_name: normalizedBankName || normalizedAccountBank,
                 account_number: normalizedAccountNumber,
                 intl_payout_details: intlPayoutDetails,
                 paystack_subaccount_code: null
@@ -1175,6 +1202,13 @@ app.post('/webhook/paystack', async (req, res) => {
                         return res.status(500).send('Flutterwave payouts are not configured');
                     }
 
+                    const sender = process.env.FLW_SENDER_NAME?.trim();
+                    const senderCountry = process.env.FLW_SENDER_COUNTRY?.trim().toUpperCase();
+                    if (!sender || !/^[A-Z]{2}$/.test(senderCountry || '')) {
+                        console.error('Flutterwave sender metadata configuration is missing or invalid.');
+                        return res.status(500).send('Flutterwave sender metadata is not configured');
+                    }
+
                     const royaltyAmount = Number((amountPaid * 0.8).toFixed(2));
                     if (royaltyAmount <= 0) {
                         console.error(`Invalid Flutterwave royalty amount for Paystack reference ${reference}.`);
@@ -1182,7 +1216,7 @@ app.post('/webhook/paystack', async (req, res) => {
                     }
 
                     const transferDetails = {
-                        account_bank: beneficiary.account_bank,
+                        ...(beneficiary.account_bank ? { account_bank: beneficiary.account_bank } : {}),
                         account_number: beneficiary.account_number,
                         amount: royaltyAmount,
                         currency: authorProfile.payout_currency,
@@ -1190,20 +1224,32 @@ app.post('/webhook/paystack', async (req, res) => {
                         narration: `GleanWord author royalty for ${corpusId}`,
                         reference: createFlutterwaveReference(reference),
                         beneficiary_name: beneficiary.beneficiary_name,
-                        beneficiary_address: beneficiary.beneficiary_address,
-                        beneficiary_country: beneficiary.beneficiary_country,
+                        ...(beneficiary.beneficiary_address ? { beneficiary_address: beneficiary.beneficiary_address } : {}),
+                        ...(beneficiary.beneficiary_country ? { beneficiary_country: beneficiary.beneficiary_country } : {}),
                         ...(beneficiary.routing_number ? { routing_number: beneficiary.routing_number } : {}),
                         ...(beneficiary.swift_code ? { swift_code: beneficiary.swift_code } : {}),
+                        ...(beneficiary.destination_branch_code
+                            ? { destination_branch_code: beneficiary.destination_branch_code }
+                            : {}),
                         meta: [
                             { metaname: 'beneficiary_name', metavalue: beneficiary.beneficiary_name },
-                            { metaname: 'beneficiary_address', metavalue: beneficiary.beneficiary_address },
-                            { metaname: 'beneficiary_country', metavalue: beneficiary.beneficiary_country },
+                            ...(beneficiary.bank_name
+                                ? [{ metaname: 'bank_name', metavalue: beneficiary.bank_name }]
+                                : []),
+                            ...(beneficiary.beneficiary_country
+                                ? [{ metaname: 'beneficiary_country', metavalue: beneficiary.beneficiary_country }]
+                                : []),
+                            ...(beneficiary.beneficiary_address
+                                ? [{ metaname: 'beneficiary_address', metavalue: beneficiary.beneficiary_address }]
+                                : []),
                             ...(beneficiary.routing_number
                                 ? [{ metaname: 'routing_number', metavalue: beneficiary.routing_number }]
                                 : []),
                             ...(beneficiary.swift_code
                                 ? [{ metaname: 'swift_code', metavalue: beneficiary.swift_code }]
-                                : [])
+                                : []),
+                            { metaname: 'sender', metavalue: sender },
+                            { metaname: 'sender_country', metavalue: senderCountry }
                         ]
                     };
                     const transferResponse = await createFlutterwaveTransfer(transferDetails);

@@ -4420,6 +4420,7 @@ async function submitBankDetails(userId, userEmail, payoutRegion, payoutDetails)
 
 let pendingBankUserId = null;
 let pendingBankUserEmail = null;
+let bankBackdropPointerId = null;
 
 export function openBankOnboardingModal(userId, userEmail) {
     pendingBankUserId = userId;
@@ -4434,6 +4435,7 @@ export function openBankOnboardingModal(userId, userEmail) {
 export function closeBankOnboardingModal() {
     pendingBankUserId = null;
     pendingBankUserEmail = null;
+    bankBackdropPointerId = null;
 
     const bankModal = document.getElementById('bank-onboarding-modal');
     if (bankModal) {
@@ -4452,6 +4454,30 @@ document.getElementById('close-bank-modal-btn')?.addEventListener('click', () =>
     closeBankOnboardingModal();
 });
 
+document.getElementById('close-bank-modal-x')?.addEventListener('click', closeBankOnboardingModal);
+
+const bankOnboardingModal = document.getElementById('bank-onboarding-modal');
+bankOnboardingModal?.addEventListener('pointerdown', event => {
+    bankBackdropPointerId = event.isPrimary && event.button === 0 && event.target === bankOnboardingModal
+        ? event.pointerId
+        : null;
+});
+bankOnboardingModal?.addEventListener('pointerup', event => {
+    const shouldClose = bankBackdropPointerId === event.pointerId && event.target === bankOnboardingModal;
+    bankBackdropPointerId = null;
+    if (shouldClose) closeBankOnboardingModal();
+});
+bankOnboardingModal?.addEventListener('pointercancel', () => {
+    bankBackdropPointerId = null;
+});
+
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && bankOnboardingModal && bankOnboardingModal.style.display !== 'none') {
+        event.preventDefault();
+        closeBankOnboardingModal();
+    }
+});
+
 function updatePayoutRegionFields() {
     const regionInput = document.getElementById('payout-region-input');
     const nigeriaFields = document.getElementById('nigeria-bank-fields');
@@ -4464,21 +4490,169 @@ function updatePayoutRegionFields() {
     if (internationalFields) internationalFields.style.display = isInternational ? 'block' : 'none';
     nigeriaInputs?.forEach(input => { input.disabled = isInternational; });
     internationalInputs?.forEach(input => { input.disabled = !isInternational; });
-    updateInternationalRoutingRequirement();
+    updateInternationalCurrencyFields();
 }
 
-function updateInternationalRoutingRequirement() {
+const internationalCurrencyRequirements = {
+    USD: { country: 'US', bankName: true, bankCode: false, routing: 'required', swift: true, address: true },
+    GBP: { country: 'GB', bankName: true, bankCode: false, routing: 'optional', swift: true, address: true },
+    EUR: { country: '', bankName: true, bankCode: false, routing: 'optional', swift: true, address: true },
+    GHS: { country: 'GH', bankName: false, bankCode: true, routing: 'hidden', swift: false, address: false, branch: true },
+    KES: { country: 'KE', bankName: false, bankCode: true, routing: 'hidden', swift: false, address: false },
+    ZAR: { country: 'ZA', bankName: false, bankCode: true, routing: 'hidden', swift: false, address: false },
+    UGX: { country: 'UG', bankName: false, bankCode: true, routing: 'hidden', swift: false, address: false, branch: true },
+    TZS: { country: 'TZ', bankName: false, bankCode: true, routing: 'hidden', swift: false, address: false, branch: true },
+    RWF: { country: 'RW', bankName: false, bankCode: true, routing: 'hidden', swift: false, address: false, branch: true },
+    XAF: { country: '', bankName: false, bankCode: true, routing: 'hidden', swift: false, address: false, branch: true },
+    XOF: { country: '', bankName: false, bankCode: true, routing: 'hidden', swift: false, address: false, branch: true }
+};
+
+let beneficiaryCountryWasSuggested = true;
+
+function configureInternationalField(inputId, groupId, visible, required) {
+    const input = document.getElementById(inputId);
+    const group = document.getElementById(groupId);
+    const isInternational = document.getElementById('payout-region-input')?.value === 'international';
+
+    if (group) group.style.display = visible ? 'block' : 'none';
+    if (input) {
+        input.disabled = !isInternational || !visible;
+        input.required = isInternational && visible && required;
+        if (!visible) input.value = '';
+    }
+}
+
+function updateInternationalCurrencyFields() {
+    const currency = document.getElementById('payout-currency-input')?.value;
+    const requirements = internationalCurrencyRequirements[currency];
+    const isInternational = document.getElementById('payout-region-input')?.value === 'international';
+    const currencyInput = document.getElementById('payout-currency-input');
+    const beneficiaryNameInput = document.getElementById('international-account-holder-input');
+    const accountNumberInput = document.getElementById('international-account-number-input');
+    const accountNumberLabel = document.getElementById('international-account-number-label');
+    const accountBankInput = document.getElementById('international-account-bank-input');
+    const accountBankLabel = document.getElementById('international-account-bank-label');
     const routingInput = document.getElementById('international-routing-number-input');
+    const routingLabel = document.getElementById('international-routing-number-label');
     const swiftInput = document.getElementById('international-swift-code-input');
-    const hasRoutingDetails = Boolean(routingInput?.value.trim() || swiftInput?.value.trim());
-    const message = hasRoutingDetails ? '' : 'Enter a routing number or SWIFT-BIC.';
-    routingInput?.setCustomValidity(message);
-    swiftInput?.setCustomValidity(message);
+    const beneficiaryCountryInput = document.getElementById('international-beneficiary-country-input');
+    const suggestedCountry = requirements?.country || '';
+    const accountLabel = currency === 'GBP' || currency === 'EUR'
+        ? 'IBAN'
+        : requirements?.bankCode
+            ? 'Account / Mobile Number'
+            : 'Account Number';
+
+    if (currencyInput) currencyInput.disabled = !isInternational;
+    if (beneficiaryNameInput) {
+        beneficiaryNameInput.disabled = !isInternational;
+        beneficiaryNameInput.required = isInternational;
+    }
+    if (accountNumberInput) {
+        accountNumberInput.disabled = !isInternational;
+        accountNumberInput.required = isInternational;
+        accountNumberInput.placeholder = accountLabel === 'IBAN'
+            ? 'IBAN'
+            : accountLabel === 'Account / Mobile Number'
+                ? 'Account or mobile number'
+                : 'Account number';
+    }
+    if (accountNumberLabel) {
+        accountNumberLabel.textContent = accountLabel;
+    }
+
+    configureInternationalField(
+        'international-bank-name-input',
+        'international-bank-name-group',
+        Boolean(requirements),
+        Boolean(requirements?.bankName)
+    );
+    configureInternationalField(
+        'international-account-bank-input',
+        'international-account-bank-group',
+        Boolean(requirements),
+        Boolean(requirements?.bankCode)
+    );
+    configureInternationalField(
+        'international-routing-number-input',
+        'international-routing-number-group',
+        Boolean(requirements && requirements.routing !== 'hidden'),
+        requirements?.routing === 'required'
+    );
+    configureInternationalField(
+        'international-swift-code-input',
+        'international-swift-code-group',
+        Boolean(requirements && (requirements.swift || requirements.routing !== 'hidden')),
+        Boolean(requirements?.swift)
+    );
+    configureInternationalField(
+        'international-destination-branch-input',
+        'international-destination-branch-group',
+        Boolean(requirements?.branch),
+        Boolean(requirements?.branch)
+    );
+    configureInternationalField(
+        'international-beneficiary-address-input',
+        'international-beneficiary-address-group',
+        Boolean(requirements?.address),
+        Boolean(requirements?.address)
+    );
+    configureInternationalField(
+        'international-beneficiary-country-input',
+        'international-beneficiary-country-group',
+        Boolean(requirements),
+        Boolean(requirements)
+    );
+
+    if (routingInput) {
+        if (currency === 'USD') {
+            routingInput.maxLength = 9;
+            routingInput.pattern = '[0-9]{9}';
+            routingInput.placeholder = '9-digit US routing number';
+            if (routingLabel) routingLabel.textContent = '9-Digit Routing Number';
+        } else {
+            routingInput.removeAttribute('maxlength');
+            routingInput.removeAttribute('pattern');
+            routingInput.placeholder = 'Sort code / routing number (if applicable)';
+            if (routingLabel) routingLabel.textContent = 'Sort Code / Routing Number (if applicable)';
+        }
+    }
+
+    if (swiftInput) {
+        swiftInput.pattern = '[A-Za-z0-9]{8}([A-Za-z0-9]{3})?';
+        swiftInput.maxLength = 11;
+        swiftInput.placeholder = '8 or 11 character SWIFT/BIC';
+    }
+
+    if (beneficiaryCountryInput) {
+        if (!beneficiaryCountryInput.value || beneficiaryCountryWasSuggested) {
+            beneficiaryCountryInput.value = suggestedCountry;
+            beneficiaryCountryWasSuggested = true;
+        }
+        beneficiaryCountryInput.placeholder = suggestedCountry || 'e.g. DE';
+    }
+
+    if (accountBankInput) {
+        accountBankInput.placeholder = requirements?.bankCode
+            ? 'Flutterwave bank code'
+            : 'Bank code (if available)';
+    }
+    if (accountBankLabel) {
+        accountBankLabel.textContent = requirements?.bankCode
+            ? 'Bank Code (Flutterwave account_bank)'
+            : 'Bank Code (if required by your bank)';
+    }
 }
 
 document.getElementById('payout-region-input')?.addEventListener('change', updatePayoutRegionFields);
-document.getElementById('international-routing-number-input')?.addEventListener('input', updateInternationalRoutingRequirement);
-document.getElementById('international-swift-code-input')?.addEventListener('input', updateInternationalRoutingRequirement);
+document.getElementById('payout-currency-input')?.addEventListener('change', updateInternationalCurrencyFields);
+document.getElementById('international-beneficiary-country-input')?.addEventListener('input', event => {
+    event.target.value = event.target.value.toUpperCase();
+    beneficiaryCountryWasSuggested = false;
+});
+document.getElementById('international-swift-code-input')?.addEventListener('input', event => {
+    event.target.value = event.target.value.toUpperCase();
+});
 updatePayoutRegionFields();
 
 document.getElementById('bank-onboarding-form')?.addEventListener('submit', async (e) => {
@@ -4491,10 +4665,12 @@ document.getElementById('bank-onboarding-form')?.addEventListener('submit', asyn
         payoutDetails = {
             currency: document.getElementById('payout-currency-input').value,
             beneficiary_name: document.getElementById('international-account-holder-input').value.trim(),
-            account_bank: document.getElementById('international-bank-name-input').value.trim(),
+            bank_name: document.getElementById('international-bank-name-input').value.trim(),
+            account_bank: document.getElementById('international-account-bank-input').value.trim(),
             account_number: document.getElementById('international-account-number-input').value.trim(),
             routing_number: document.getElementById('international-routing-number-input').value.trim(),
             swift_code: document.getElementById('international-swift-code-input').value.trim(),
+            destination_branch_code: document.getElementById('international-destination-branch-input').value.trim(),
             beneficiary_address: document.getElementById('international-beneficiary-address-input').value.trim(),
             beneficiary_country: document.getElementById('international-beneficiary-country-input').value.trim().toUpperCase()
         };

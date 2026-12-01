@@ -5,14 +5,14 @@
   <script async src="https://www.googletagmanager.com/gtag/js?id=G-0H99BJS92P"></script>
   <script>
     window.dataLayer = window.dataLayer || [];
-    function gtag(){dataLayer.push(arguments);}
+    function gtag() { dataLayer.push(arguments); }
     gtag('js', new Date());
     gtag('config', 'G-0H99BJS92P');
   </script>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>GleanWord - Novels, Poetry, Grammar & Literature</title>
-  <link rel="stylesheet" href="novel.css?v=69" />
+  <link rel="stylesheet" href="novel.css?v=70" />
   <link rel="manifest" href="manifest.json" />
 </head>
 
@@ -38,7 +38,8 @@
       <div class="header-search" role="search" aria-label="Search books">
         <label class="sr-only" for="book-search-input">Search books</label>
         <input id="book-search-input" type="text" autocomplete="off" placeholder="Search title, author, or genre…" />
-        <button id="book-search-clear" type="button" aria-label="Clear search" title="Clear search" hidden>&times;</button>
+        <button id="book-search-clear" type="button" aria-label="Clear search" title="Clear search"
+          hidden>&times;</button>
       </div>
     </header>
 
@@ -123,8 +124,11 @@
         <button id="font-decrease" class="btn-sm">A-</button>
         <span id="font-size-label">18px</span>
         <button id="font-increase" class="btn-sm">A+</button>
-        <button id="reader-bookmark-btn" class="icon-btn" title="Bookmark this story" aria-label="Bookmark this story"><span class="reader-bookmark-icon" aria-hidden="true">🔖</span> <span class="reader-bookmark-label">Bookmark</span></button>
-        <button id="reader-theme-toggle" class="icon-btn reader-theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark/light mode">
+        <button id="reader-bookmark-btn" class="icon-btn" title="Bookmark this story"
+          aria-label="Bookmark this story"><span class="reader-bookmark-icon" aria-hidden="true">🔖</span> <span
+            class="reader-bookmark-label">Bookmark</span></button>
+        <button id="reader-theme-toggle" class="icon-btn reader-theme-toggle" type="button"
+          aria-label="Toggle dark mode" title="Toggle dark/light mode">
           <span class="reader-theme-icon" aria-hidden="true">☾</span>
           <span class="reader-theme-label">Dark</span>
         </button>
@@ -215,16 +219,26 @@
       <hr class="drawer-divider" />
 
       <nav class="drawer-menu">
-        <a href="#" id="becomeAuthorBtn" class="drawer-item" style="color: #d4af37; font-weight: 600;"><span class="drawer-item-icon" aria-hidden="true">✏️</span><span>Become an Author</span></a>
-        <a href="#" id="navProfile" class="drawer-item"><span class="drawer-item-icon" aria-hidden="true">👤</span><span>Profile & Settings</span></a>
-        <a href="#" id="drawer-saved-books-btn" class="drawer-item"><span class="drawer-item-icon" aria-hidden="true">❤️</span><span>Saved Books</span></a>
-        <a href="#" id="openProjectModalBtn" class="drawer-item"><span class="drawer-item-icon" aria-hidden="true">🎓</span><span>Get Project Help</span></a>
-        <a href="#" id="drawer-reading-list-btn" class="drawer-item"><span class="drawer-item-icon" aria-hidden="true">📖</span><span>My Reading List</span></a>
-        <a href="#" id="drawer-reader-preferences-btn" class="drawer-item"><span class="drawer-item-icon" aria-hidden="true">⚙️</span><span>Reader Preferences</span></a>
-        <a href="#" id="drawer-theme-toggle" class="drawer-item"><span class="drawer-item-icon" aria-hidden="true">🌙</span><span>Dark Mode Toggle</span></a>
-        <a href="#" id="open-add-resource-btn" class="drawer-item"><span class="drawer-item-icon" aria-hidden="true">📤</span><span>Upload Book / Resource</span></a>
-        <a href="#" id="drawer-help-support-btn" class="drawer-item"><span class="drawer-item-icon" aria-hidden="true">❓</span><span>Help & Support</span></a>
-        <a href="#" id="pwa-install-btn" class="drawer-item" style="display: none;"><span class="drawer-item-icon" aria-hidden="true">📲</span><span>Install GleanWord App</span></a>
+        <a href="#" id="becomeAuthorBtn" class="drawer-item" style="color: #d4af37; font-weight: 600;"><span
+            class="drawer-item-icon" aria-hidden="true">✏️</span><span>Become an Author</span></a>
+        <a href="#" id="navProfile" class="drawer-item"><span class="drawer-item-icon"
+            aria-hidden="true">👤</span><span>Profile & Settings</span></a>
+        <a href="#" id="openProjectModalBtn" class="drawer-item"><span class="drawer-item-icon"
+            aria-hidden="true">🎓</span><span>Get Project Help</span></a>
+        <a href="#" id="open-add-resource-btn" class="drawer-item"><span class="drawer-item-icon"
+            aria-hidden="true">📤</span><span>Upload Book / Resource</span></a>
+        <a href="#" id="drawer-saved-books-btn" class="drawer-item"><span class="drawer-item-icon"
+            aria-hidden="true">❤️</span><span>Saved Books</span></a>
+        <a href="#" id="drawer-reading-list-btn" class="drawer-item"><span class="drawer-item-icon"
+            aria-hidden="true">📖</span><span>My Reading List</span></a>
+        <a href="#" id="drawer-reader-preferences-btn" class="drawer-item"><span class="drawer-item-icon"
+            aria-hidden="true">⚙️</span><span>Reader Preferences</span></a>
+        <a href="#" id="drawer-theme-toggle" class="drawer-item"><span class="drawer-item-icon"
+            aria-hidden="true">🌙</span><span>Dark Mode Toggle</span></a>
+        <a href="#" id="drawer-help-support-btn" class="drawer-item"><span class="drawer-item-icon"
+            aria-hidden="true">❓</span><span>Help & Support</span></a>
+        <a href="#" id="pwa-install-btn" class="drawer-item" style="display: none;"><span class="drawer-item-icon"
+            aria-hidden="true">📲</span><span>Install GleanWord App</span></a>
       </nav>
     </div>
   </aside>
@@ -300,117 +314,164 @@
   </div>
 
   <div id="bank-onboarding-modal" class="modal-overlay"
-    style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0, 0, 0, 0.7); z-index: 1000; justify-content: center; align-items: center;">
-    <div class="modal-content"
-      style="background: #1a1a1a; padding: 30px; border-radius: 12px; width: 90%; max-width: 450px; color: #ffffff; box-shadow: 0 10px 25px rgba(0,0,0,0.5);">
+    style="display: none; position: fixed; inset: 0; width: 100%; height: 100vh; height: 100dvh; box-sizing: border-box; padding: 16px; padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); background: rgba(0, 0, 0, 0.7); z-index: 1000; justify-content: center; align-items: center; overflow-y: auto; overscroll-behavior: contain;">
+    <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="bank-onboarding-title"
+      style="display: flex; flex-direction: column; width: 90%; max-width: 450px; max-height: calc(100vh - 2rem); max-height: calc(100dvh - 2rem); min-height: 0; box-sizing: border-box; overflow: hidden; margin: auto; border-radius: 12px; background: #1a1a1a; color: #ffffff; box-shadow: 0 10px 25px rgba(0,0,0,0.5);">
 
-      <h3 style="margin-top: 0; color: #ffffff;">Link Payout Account</h3>
-      <p style="color: #b0b0b0; font-size: 14px;">Before publishing your first paid resource, please link your bank
-        account to receive payouts securely.</p>
-
-      <form id="bank-onboarding-form">
-        <div class="form-group" style="margin-bottom: 15px;">
-          <label for="payout-region-input" style="display: block; margin-bottom: 5px; font-size: 13px;">Payout Region</label>
-          <select id="payout-region-input" required
-            style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;">
-            <option value="nigeria" selected>Nigeria</option>
-            <option value="international">International</option>
-          </select>
+      <div class="modal-header"
+        style="display: flex; flex: 0 0 auto; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 24px 24px 16px; border-bottom: 1px solid #333;">
+        <div>
+          <h3 id="bank-onboarding-title" style="margin: 0 0 8px; color: #ffffff;">Link Payout Account</h3>
+          <p style="margin: 0; color: #b0b0b0; font-size: 14px;">Before publishing your first paid resource, please link
+            your bank account to receive payouts securely.</p>
         </div>
+        <button type="button" id="close-bank-modal-x" aria-label="Close payout account dialog"
+          style="flex: 0 0 auto; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #ffffff; font-size: 28px; line-height: 1; cursor: pointer;">&times;</button>
+      </div>
 
-        <div id="nigeria-bank-fields">
-        <div class="form-group" style="margin-bottom: 15px;">
-          <label for="bank-code-input" style="display: block; margin-bottom: 5px; font-size: 13px;">Select Bank</label>
-          <select id="bank-code-input" required
-            style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;">
-            <option value="" disabled selected>-- Choose your bank --</option>
-            <option value="058">Guaranty Trust Bank (GTB)</option>
-            <option value="057">Zenith Bank</option>
-            <option value="044">Access Bank</option>
-            <option value="033">United Bank for Africa (UBA)</option>
-            <option value="011">First Bank of Nigeria</option>
-            <option value="214">First City Monument Bank (FCMB)</option>
-            <option value="070">Fidelity Bank</option>
-            <option value="035">Wema Bank</option>
-            <option value="232">Sterling Bank</option>
-            <option value="50211">Kuda MFB</option>
-            <option value="50515">Moniepoint MFB</option>
-            <option value="999992">OPay</option>
-            <option value="999991">PalmPay</option>
-          </select>
-        </div>
-
-        <div class="form-group" style="margin-bottom: 15px;">
-          <label for="bank-account-input" style="display: block; margin-bottom: 5px; font-size: 13px;">Account
-            Number</label>
-          <input type="text" id="bank-account-input" maxlength="10" placeholder="0123456789" required
-            style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;" />
-        </div>
-
-        <div class="form-group" style="margin-bottom: 20px;">
-          <label for="bank-business-name" style="display: block; margin-bottom: 5px; font-size: 13px;">Business /
-            Account Name (Optional)</label>
-          <input type="text" id="bank-business-name" placeholder="Leave blank to use your account email"
-            style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;" />
-        </div>
-        </div>
-
-        <div id="international-bank-fields" style="display: none;">
+      <form id="bank-onboarding-form"
+        style="display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; overflow: hidden; padding: 0 24px 16px; box-sizing: border-box;">
+        <div id="bank-onboarding-scroll"
+          style="flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 16px 6px 20px 0;">
           <div class="form-group" style="margin-bottom: 15px;">
-            <label for="payout-currency-input" style="display: block; margin-bottom: 5px; font-size: 13px;">Currency</label>
-            <select id="payout-currency-input" required disabled
+            <label for="payout-region-input" style="display: block; margin-bottom: 5px; font-size: 13px;">Payout
+              Region</label>
+            <select id="payout-region-input" required
               style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;">
-              <option value="" disabled selected>-- Choose currency --</option>
-              <option value="USD">USD</option>
-              <option value="GBP">GBP</option>
-              <option value="EUR">EUR</option>
+              <option value="nigeria" selected>Nigeria</option>
+              <option value="international">International</option>
             </select>
           </div>
 
-          <div class="form-group" style="margin-bottom: 15px;">
-            <label for="international-account-holder-input" style="display: block; margin-bottom: 5px; font-size: 13px;">Beneficiary Name</label>
-            <input type="text" id="international-account-holder-input" autocomplete="name" required disabled
-              style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;" />
+          <div id="nigeria-bank-fields">
+            <div class="form-group" style="margin-bottom: 15px;">
+              <label for="bank-code-input" style="display: block; margin-bottom: 5px; font-size: 13px;">Select
+                Bank</label>
+              <select id="bank-code-input" required
+                style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;">
+                <option value="" disabled selected>-- Choose your bank --</option>
+                <option value="058">Guaranty Trust Bank (GTB)</option>
+                <option value="057">Zenith Bank</option>
+                <option value="044">Access Bank</option>
+                <option value="033">United Bank for Africa (UBA)</option>
+                <option value="011">First Bank of Nigeria</option>
+                <option value="214">First City Monument Bank (FCMB)</option>
+                <option value="070">Fidelity Bank</option>
+                <option value="035">Wema Bank</option>
+                <option value="232">Sterling Bank</option>
+                <option value="50211">Kuda MFB</option>
+                <option value="50515">Moniepoint MFB</option>
+                <option value="999992">OPay</option>
+                <option value="999991">PalmPay</option>
+              </select>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 15px;">
+              <label for="bank-account-input" style="display: block; margin-bottom: 5px; font-size: 13px;">Account
+                Number</label>
+              <input type="text" id="bank-account-input" maxlength="10" placeholder="0123456789" required
+                style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;" />
+            </div>
+
+            <div class="form-group" style="margin-bottom: 20px;">
+              <label for="bank-business-name" style="display: block; margin-bottom: 5px; font-size: 13px;">Business /
+                Account Name (Optional)</label>
+              <input type="text" id="bank-business-name" placeholder="Leave blank to use your account email"
+                style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;" />
+            </div>
           </div>
 
-          <div class="form-group" style="margin-bottom: 15px;">
-            <label for="international-bank-name-input" style="display: block; margin-bottom: 5px; font-size: 13px;">Bank Name / Account Bank</label>
-            <input type="text" id="international-bank-name-input" required disabled
-              style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;" />
+          <div id="international-bank-fields" style="display: none;">
+            <div class="form-group" style="margin-bottom: 15px;">
+              <label for="payout-currency-input"
+                style="display: block; margin-bottom: 5px; font-size: 13px;">Currency</label>
+              <select id="payout-currency-input" required disabled
+                style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;">
+                <option value="" disabled selected>-- Choose currency --</option>
+                <option value="USD">USD</option>
+                <option value="GBP">GBP</option>
+                <option value="EUR">EUR</option>
+                <option value="GHS">GHS</option>
+                <option value="KES">KES</option>
+                <option value="ZAR">ZAR</option>
+                <option value="UGX">UGX</option>
+                <option value="TZS">TZS</option>
+                <option value="RWF">RWF</option>
+                <option value="XAF">XAF</option>
+                <option value="XOF">XOF</option>
+              </select>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 15px;">
+              <label for="international-account-holder-input"
+                style="display: block; margin-bottom: 5px; font-size: 13px;">Beneficiary Name</label>
+              <input type="text" id="international-account-holder-input" autocomplete="name" required disabled
+                style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;" />
+            </div>
+
+            <div id="international-bank-name-group" class="form-group" style="margin-bottom: 15px;">
+              <label for="international-bank-name-input"
+                style="display: block; margin-bottom: 5px; font-size: 13px;">Bank Name</label>
+              <input type="text" id="international-bank-name-input" disabled
+                style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;" />
+            </div>
+
+            <div id="international-account-bank-group" class="form-group" style="margin-bottom: 15px;">
+              <label id="international-account-bank-label" for="international-account-bank-input"
+                style="display: block; margin-bottom: 5px; font-size: 13px;">Flutterwave Bank Code
+                (account_bank)</label>
+              <input type="text" id="international-account-bank-input" disabled
+                style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;" />
+            </div>
+
+            <div class="form-group" style="margin-bottom: 15px;">
+              <label id="international-account-number-label" for="international-account-number-input"
+                style="display: block; margin-bottom: 5px; font-size: 13px;">Account Number / IBAN</label>
+              <input type="text" id="international-account-number-input" disabled
+                style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;" />
+            </div>
+
+            <div id="international-routing-number-group" class="form-group" style="margin-bottom: 15px;">
+              <label id="international-routing-number-label" for="international-routing-number-input"
+                style="display: block; margin-bottom: 5px; font-size: 13px;">Routing Number</label>
+              <input type="text" id="international-routing-number-input" disabled
+                style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;" />
+            </div>
+
+            <div id="international-swift-code-group" class="form-group" style="margin-bottom: 15px;">
+              <label for="international-swift-code-input"
+                style="display: block; margin-bottom: 5px; font-size: 13px;">SWIFT-BIC</label>
+              <input type="text" id="international-swift-code-input" disabled
+                style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;" />
+            </div>
+
+            <div id="international-destination-branch-group" class="form-group"
+              style="display: none; margin-bottom: 15px;">
+              <label for="international-destination-branch-input"
+                style="display: block; margin-bottom: 5px; font-size: 13px;">Destination Branch Code</label>
+              <input type="text" id="international-destination-branch-input" disabled
+                style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;" />
+            </div>
+
+            <div id="international-beneficiary-address-group" class="form-group" style="margin-bottom: 15px;">
+              <label for="international-beneficiary-address-input"
+                style="display: block; margin-bottom: 5px; font-size: 13px;">Beneficiary Address</label>
+              <input type="text" id="international-beneficiary-address-input" autocomplete="street-address" disabled
+                style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;" />
+            </div>
+
+            <div id="international-beneficiary-country-group" class="form-group" style="margin-bottom: 20px;">
+              <label for="international-beneficiary-country-input"
+                style="display: block; margin-bottom: 5px; font-size: 13px;">Beneficiary Country (2-letter country
+                code)</label>
+              <input type="text" id="international-beneficiary-country-input" maxlength="2" placeholder="US" disabled
+                style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;" />
+            </div>
           </div>
 
-          <div class="form-group" style="margin-bottom: 15px;">
-            <label for="international-account-number-input" style="display: block; margin-bottom: 5px; font-size: 13px;">Account Number / IBAN</label>
-            <input type="text" id="international-account-number-input" required disabled
-              style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;" />
-          </div>
-
-          <div class="form-group" style="margin-bottom: 15px;">
-            <label for="international-routing-number-input" style="display: block; margin-bottom: 5px; font-size: 13px;">Routing Number (if applicable)</label>
-            <input type="text" id="international-routing-number-input" disabled
-              style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;" />
-          </div>
-
-          <div class="form-group" style="margin-bottom: 15px;">
-            <label for="international-swift-code-input" style="display: block; margin-bottom: 5px; font-size: 13px;">SWIFT-BIC (if applicable)</label>
-            <input type="text" id="international-swift-code-input" disabled
-              style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;" />
-          </div>
-
-          <div class="form-group" style="margin-bottom: 15px;">
-            <label for="international-beneficiary-address-input" style="display: block; margin-bottom: 5px; font-size: 13px;">Beneficiary Address</label>
-            <input type="text" id="international-beneficiary-address-input" autocomplete="street-address" required disabled
-              style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;" />
-          </div>
-
-          <div class="form-group" style="margin-bottom: 20px;">
-            <label for="international-beneficiary-country-input" style="display: block; margin-bottom: 5px; font-size: 13px;">Beneficiary Country (2-letter country code)</label>
-            <input type="text" id="international-beneficiary-country-input" maxlength="2" placeholder="US" required disabled
-              style="width: 100%; padding: 10px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 6px;" />
-          </div>
         </div>
-
-        <div class="modal-actions" style="display: flex; justify-content: flex-end; gap: 10px;">
+        <div class="modal-actions"
+          style="display: flex; flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; gap: 10px; padding-top: 14px; border-top: 1px solid #333; background: #1a1a1a;">
           <button type="button" id="close-bank-modal-btn" class="btn-secondary"
             style="padding: 10px 15px; background: #333; color: #fff; border: none; border-radius: 6px; cursor: pointer;">Cancel</button>
           <button type="submit" id="submit-bank-btn" class="btn-primary"
@@ -447,8 +508,7 @@
 
         <div>
           <label style="display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 4px;">Category</label>
-          <select id="modal-corpus-category"
-            required
+          <select id="modal-corpus-category" required
             style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
             <option value="grammar">Grammar</option>
             <option value="novel">Novel</option>
@@ -464,9 +524,11 @@
             style="display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 6px; color: inherit;">
             Import from PDF / DOCX (Novels, Grammar, Literature, Poetry, or Comic PDF)
           </label>
-          <input type="file" id="documentImportFileInput" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+          <input type="file" id="documentImportFileInput"
+            accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             style="width: 100%; padding: 6px; border: 1px solid #ccc; border-radius: 4px; font-size: 0.85rem;" />
-          <small style="display: block; margin-top: 5px; opacity: 0.75;">Maximum file size: 50 MB. Comic imports require PDF.</small>
+          <small style="display: block; margin-top: 5px; opacity: 0.75;">Maximum file size: 50 MB. Comic imports require
+            PDF.</small>
         </div>
 
         <div id="text-content-container">
@@ -593,16 +655,19 @@
           style="background: transparent !important; border: none !important; color: #94a3b8 !important; font-size: 1.2rem !important; cursor: pointer !important; padding: 0 4px !important; line-height: 1 !important; flex-shrink: 0 !important;">✕</button>
       </div>
 
-      <details id="edit-work-metadata" style="flex-shrink: 0; margin-bottom: 10px; border: 1px solid #333; border-radius: 8px; background: rgba(255,255,255,0.03);">
+      <details id="edit-work-metadata"
+        style="flex-shrink: 0; margin-bottom: 10px; border: 1px solid #333; border-radius: 8px; background: rgba(255,255,255,0.03);">
         <summary style="padding: 10px 12px; cursor: pointer; font-weight: 700;">Edit Book Details</summary>
         <div style="max-height: 36vh; overflow-y: auto; padding: 0 12px 12px; display: grid; gap: 10px;">
           <div>
-            <label for="edit-work-title" style="display: block; margin-bottom: 4px; font-size: 0.82rem;">Book Title</label>
+            <label for="edit-work-title" style="display: block; margin-bottom: 4px; font-size: 0.82rem;">Book
+              Title</label>
             <input id="edit-work-title" type="text" required
               style="width: 100%; box-sizing: border-box; padding: 9px; border: 1px solid #444; border-radius: 6px; background: #111; color: #fff;">
           </div>
           <div>
-            <label for="edit-work-category" style="display: block; margin-bottom: 4px; font-size: 0.82rem;">Category / Genre</label>
+            <label for="edit-work-category" style="display: block; margin-bottom: 4px; font-size: 0.82rem;">Category /
+              Genre</label>
             <select id="edit-work-category" required
               style="width: 100%; box-sizing: border-box; padding: 9px; border: 1px solid #444; border-radius: 6px; background: #111; color: #fff;">
               <option value="grammar">Grammar</option>
@@ -613,25 +678,29 @@
             </select>
           </div>
           <div>
-            <label for="edit-work-description" style="display: block; margin-bottom: 4px; font-size: 0.82rem;">Short Description / Synopsis</label>
+            <label for="edit-work-description" style="display: block; margin-bottom: 4px; font-size: 0.82rem;">Short
+              Description / Synopsis</label>
             <textarea id="edit-work-description" rows="3"
               style="width: 100%; box-sizing: border-box; padding: 9px; border: 1px solid #444; border-radius: 6px; background: #111; color: #fff; resize: vertical;"></textarea>
           </div>
           <div>
-            <label for="edit-work-cover-url" style="display: block; margin-bottom: 4px; font-size: 0.82rem;">Cover Image URL</label>
+            <label for="edit-work-cover-url" style="display: block; margin-bottom: 4px; font-size: 0.82rem;">Cover Image
+              URL</label>
             <input id="edit-work-cover-url" type="url" placeholder="https://example.com/cover.jpg"
               style="width: 100%; box-sizing: border-box; padding: 9px; border: 1px solid #444; border-radius: 6px; background: #111; color: #fff;">
             <img id="edit-work-cover-preview" alt="Current cover preview"
               style="display: none; max-width: 120px; max-height: 150px; object-fit: cover; margin-top: 8px; border-radius: 6px;">
           </div>
           <div>
-            <label for="edit-work-cover-file" style="display: block; margin-bottom: 4px; font-size: 0.82rem;">Or upload a new cover</label>
+            <label for="edit-work-cover-file" style="display: block; margin-bottom: 4px; font-size: 0.82rem;">Or upload
+              a new cover</label>
             <input id="edit-work-cover-file" type="file" accept="image/*"
               style="width: 100%; box-sizing: border-box; padding: 6px; border: 1px solid #444; border-radius: 6px; background: #111; color: #fff;">
           </div>
           <div style="display: flex; flex-wrap: wrap; gap: 10px;">
             <div style="flex: 1; min-width: 140px;">
-              <label for="edit-work-access" style="display: block; margin-bottom: 4px; font-size: 0.82rem;">Access Type</label>
+              <label for="edit-work-access" style="display: block; margin-bottom: 4px; font-size: 0.82rem;">Access
+                Type</label>
               <select id="edit-work-access" required
                 style="width: 100%; box-sizing: border-box; padding: 9px; border: 1px solid #444; border-radius: 6px; background: #111; color: #fff;">
                 <option value="free">Free Corpus / Open Access</option>
@@ -639,14 +708,16 @@
               </select>
             </div>
             <div style="flex: 1; min-width: 140px;">
-              <label for="edit-work-price" style="display: block; margin-bottom: 4px; font-size: 0.82rem;">Price (₦)</label>
+              <label for="edit-work-price" style="display: block; margin-bottom: 4px; font-size: 0.82rem;">Price
+                (₦)</label>
               <input id="edit-work-price" type="number" min="0" step="100" placeholder="1500"
                 style="width: 100%; box-sizing: border-box; padding: 9px; border: 1px solid #444; border-radius: 6px; background: #111; color: #fff;">
             </div>
           </div>
           <div style="display: flex; justify-content: flex-end;">
             <button type="button" id="save-work-metadata-btn"
-              style="padding: 9px 14px; border: 0; border-radius: 6px; background: #4f46e5; color: #fff; font-weight: 700; cursor: pointer;">Save Book Details</button>
+              style="padding: 9px 14px; border: 0; border-radius: 6px; background: #4f46e5; color: #fff; font-weight: 700; cursor: pointer;">Save
+              Book Details</button>
           </div>
         </div>
       </details>
@@ -654,16 +725,20 @@
       <section id="author-work-lifecycle"
         style="flex-shrink: 0; margin-bottom: 12px; padding: 12px; border: 1px solid #333; border-radius: 8px; background: rgba(255,255,255,0.03);">
         <div id="author-work-lifecycle-status" style="font-weight: 700; margin-bottom: 4px;">Checking work status…</div>
-        <p id="author-work-lifecycle-message" style="font-size: 0.82rem; opacity: 0.75; margin: 0 0 10px;">Loading completed purchases…</p>
+        <p id="author-work-lifecycle-message" style="font-size: 0.82rem; opacity: 0.75; margin: 0 0 10px;">Loading
+          completed purchases…</p>
         <div style="display: flex; flex-wrap: wrap; gap: 8px;">
           <button type="button" id="author-unpublish-work-btn"
             style="display: none; padding: 8px 12px; border: 1px solid #64748b; border-radius: 6px; background: #334155; color: #fff; cursor: pointer;">Unpublish</button>
           <button type="button" id="author-archive-work-btn"
-            style="display: none; padding: 8px 12px; border: 1px solid #b45309; border-radius: 6px; background: #92400e; color: #fff; cursor: pointer;">Archive (Stop New Sales)</button>
+            style="display: none; padding: 8px 12px; border: 1px solid #b45309; border-radius: 6px; background: #92400e; color: #fff; cursor: pointer;">Archive
+            (Stop New Sales)</button>
           <button type="button" id="author-republish-work-btn"
-            style="display: none; padding: 8px 12px; border: 1px solid #4f46e5; border-radius: 6px; background: #4338ca; color: #fff; cursor: pointer;">Submit for Review</button>
+            style="display: none; padding: 8px 12px; border: 1px solid #4f46e5; border-radius: 6px; background: #4338ca; color: #fff; cursor: pointer;">Submit
+            for Review</button>
           <button type="button" id="author-delete-work-btn"
-            style="display: none; padding: 8px 12px; border: 1px solid #b91c1c; border-radius: 6px; background: #991b1b; color: #fff; cursor: pointer;">Delete Permanently</button>
+            style="display: none; padding: 8px 12px; border: 1px solid #b91c1c; border-radius: 6px; background: #991b1b; color: #fff; cursor: pointer;">Delete
+            Permanently</button>
         </div>
       </section>
 
@@ -729,14 +804,17 @@
 
   <div id="author-delete-work-modal" role="dialog" aria-modal="true" aria-labelledby="author-delete-work-title"
     style="display: none; position: fixed; inset: 0; z-index: 100001; background: rgba(0,0,0,0.8); align-items: center; justify-content: center; padding: 16px;">
-    <div style="width: 100%; max-width: 440px; padding: 22px; border: 1px solid #444; border-radius: 12px; background: #1e1e1e; color: #fff;">
+    <div
+      style="width: 100%; max-width: 440px; padding: 22px; border: 1px solid #444; border-radius: 12px; background: #1e1e1e; color: #fff;">
       <h3 id="author-delete-work-title" style="margin-top: 0;">Delete this work permanently?</h3>
-      <p id="author-delete-work-message" style="line-height: 1.5; opacity: 0.85;">This permanently removes the work and its chapters, comic pages, and uploaded files. This cannot be undone.</p>
+      <p id="author-delete-work-message" style="line-height: 1.5; opacity: 0.85;">This permanently removes the work and
+        its chapters, comic pages, and uploaded files. This cannot be undone.</p>
       <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px;">
         <button type="button" id="cancel-author-delete-work-btn"
           style="padding: 9px 14px; border: 1px solid #555; border-radius: 6px; background: transparent; color: #fff; cursor: pointer;">Cancel</button>
         <button type="button" id="confirm-author-delete-work-btn"
-          style="padding: 9px 14px; border: none; border-radius: 6px; background: #b91c1c; color: #fff; cursor: pointer;">Delete permanently</button>
+          style="padding: 9px 14px; border: none; border-radius: 6px; background: #b91c1c; color: #fff; cursor: pointer;">Delete
+          permanently</button>
       </div>
     </div>
   </div>
@@ -776,7 +854,8 @@
     style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.75); z-index: 10000; align-items: center; justify-content: center; padding: 20px;">
     <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="saved-books-title"
       style="background: #1e1e2e; color: #fff; padding: 24px; border-radius: 14px; width: 100%; max-width: 560px; max-height: 85vh; overflow-y: auto; border: 1px solid #444;">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; border-bottom: 1px solid #333; padding-bottom: 12px;">
+      <div
+        style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; border-bottom: 1px solid #333; padding-bottom: 12px;">
         <h3 id="saved-books-title" style="margin: 0; font-size: 1.2rem;">♥ Saved Books</h3>
         <button id="close-saved-books-modal-btn" type="button" aria-label="Close saved books"
           style="background: transparent; border: none; font-size: 1.5rem; cursor: pointer; color: inherit;">&times;</button>
@@ -789,7 +868,7 @@
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://js.paystack.co/v1/inline.js"></script>
-  <script type="module" src="./novel.js?v=69"></script>
+  <script type="module" src="./novel.js?v=70"></script>
 </body>
 
 </html>
