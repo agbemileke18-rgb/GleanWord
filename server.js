@@ -1181,7 +1181,7 @@ app.post('/webhook/paystack', async (req, res) => {
                         return res.status(500).send('Invalid author royalty amount');
                     }
 
-                    const transferResponse = await createFlutterwaveTransfer({
+                    const transferDetails = {
                         account_bank: beneficiary.account_bank,
                         account_number: beneficiary.account_number,
                         amount: royaltyAmount,
@@ -1205,9 +1205,30 @@ app.post('/webhook/paystack', async (req, res) => {
                                 ? [{ metaname: 'swift_code', metavalue: beneficiary.swift_code }]
                                 : [])
                         ]
-                    });
+                    };
+                    const transferResponse = await createFlutterwaveTransfer(transferDetails);
+                    const transferId = transferResponse.data?.id;
+                    const transferReference = transferResponse.data?.reference || transferDetails.reference;
+                    const { error: royaltyError } = await supabaseAdmin
+                        .from('author_royalties')
+                        .insert({
+                            author_id: work.author_id,
+                            corpus_id: corpusId,
+                            paystack_reference: reference,
+                            flutterwave_transfer_id: transferId == null ? null : String(transferId),
+                            flutterwave_reference: transferReference,
+                            amount: royaltyAmount,
+                            currency: authorProfile.payout_currency,
+                            status: transferResponse.data?.status || 'PENDING'
+                        });
+
+                    if (royaltyError) {
+                        console.error('Failed to store author royalty transfer:', royaltyError);
+                        return res.status(500).send('Author royalty transfer logging failed');
+                    }
+
                     console.log(
-                        `Flutterwave royalty transfer ${transferResponse.data?.id || 'created'} for author ${work.author_id}, reference ${reference}.`
+                        `Flutterwave royalty transfer ${transferId || 'created'} for author ${work.author_id}, reference ${reference}.`
                     );
                 }
             }
@@ -1232,6 +1253,87 @@ app.post('/webhook/paystack', async (req, res) => {
         console.error("Webhook processing error:", err);
         res.status(500).send('Server error');
     }
+});
+
+app.post('/api/flutterwave-webhook', (req, res) => {
+    const signature = req.headers['verif-hash'];
+    const secretHash = process.env.FLW_SECRET_HASH;
+
+    if (!secretHash || signature !== secretHash) {
+        return res.status(401).end();
+    }
+
+    const event = req.body;
+    if (event?.event !== 'transfer.completed') {
+        return res.status(200).end();
+    }
+
+    const { id, reference, status, complete_message: completeMessage } = event.data || {};
+    res.status(200).end();
+
+    if (!['SUCCESSFUL', 'FAILED'].includes(status)) {
+        console.warn('Ignoring Flutterwave transfer.completed event with an unsupported status.');
+        return;
+    }
+
+    void (async () => {
+        let royalty;
+
+        if (id != null) {
+            const { data, error } = await supabaseAdmin
+                .from('author_royalties')
+                .select('id, status')
+                .eq('flutterwave_transfer_id', String(id))
+                .maybeSingle();
+
+            if (error) throw error;
+            royalty = data;
+        }
+
+        if (!royalty && reference) {
+            const { data, error } = await supabaseAdmin
+                .from('author_royalties')
+                .select('id, status')
+                .eq('flutterwave_reference', reference)
+                .maybeSingle();
+
+            if (error) throw error;
+            royalty = data;
+        }
+
+        if (!royalty) {
+            console.warn(`No author royalty record found for Flutterwave transfer ${id || reference || 'without an ID or reference'}.`);
+            return;
+        }
+
+        if (['SUCCESSFUL', 'FAILED'].includes(royalty.status)) {
+            return;
+        }
+
+        const updates = {
+            status,
+            failure_reason: status === 'FAILED'
+                ? (typeof completeMessage === 'string' && completeMessage
+                    ? completeMessage
+                    : 'Flutterwave transfer failed')
+                : null,
+            updated_at: new Date().toISOString()
+        };
+        const { data, error } = await supabaseAdmin
+            .from('author_royalties')
+            .update(updates)
+            .eq('id', royalty.id)
+            .not('status', 'in', '("SUCCESSFUL","FAILED")')
+            .select('id')
+            .maybeSingle();
+
+        if (error) throw error;
+        if (!data) {
+            console.log(`Flutterwave royalty transfer ${id || reference} was already finalized.`);
+        }
+    })().catch(error => {
+        console.error('Failed to update author royalty from Flutterwave webhook:', error);
+    });
 });
 
 app.use((err, req, res, next) => {
