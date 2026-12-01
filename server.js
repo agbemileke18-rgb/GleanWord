@@ -5,6 +5,7 @@ const cors = require('cors');
 const { createClient } = require('@supabase/supabase-js');
 const crypto = require('crypto');
 const https = require('https');
+const { isIP } = require('node:net');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -108,15 +109,37 @@ const INTERNATIONAL_PAYOUT_REQUIREMENTS = {
 
 async function createFlutterwaveTransfer(transferDetails) {
     const body = JSON.stringify(transferDetails);
-    const responseData = await new Promise((resolve, reject) => {
-        const request = https.request('https://api.flutterwave.com/v3/transfers', {
-            method: 'POST',
-            headers: {
-                Authorization: `Bearer ${process.env.FLW_SECRET_KEY}`,
-                'Content-Type': 'application/json',
-                Accept: 'application/json',
-                'Content-Length': Buffer.byteLength(body)
-            },
+    const responseData = await requestFlutterwaveApi(
+        'https://api.flutterwave.com/v3/transfers',
+        'POST',
+        body
+    );
+
+    const { statusCode, data } = responseData;
+    if (statusCode < 200 || statusCode >= 300) {
+        throw new Error(data?.message || `Flutterwave transfer request failed with status ${statusCode}.`);
+    }
+    if (data?.status !== 'success') {
+        throw new Error(data?.message || 'Flutterwave did not create the transfer.');
+    }
+
+    return data;
+}
+
+function requestFlutterwaveApi(url, method, body) {
+    const headers = {
+        Authorization: `Bearer ${process.env.FLW_SECRET_KEY}`,
+        Accept: 'application/json'
+    };
+    if (body) {
+        headers['Content-Type'] = 'application/json';
+        headers['Content-Length'] = Buffer.byteLength(body);
+    }
+
+    return new Promise((resolve, reject) => {
+        const request = https.request(url, {
+            method,
+            headers,
             agent: process.env.FIXIE_URL ? new HttpsProxyAgent(process.env.FIXIE_URL) : undefined
         }, response => {
             let responseBody = '';
@@ -131,19 +154,77 @@ async function createFlutterwaveTransfer(transferDetails) {
             });
         });
 
+        request.setTimeout(15000, () => request.destroy(new Error('Flutterwave request timed out.')));
         request.on('error', reject);
         request.end(body);
     });
+}
 
-    const { statusCode, data } = responseData;
-    if (statusCode < 200 || statusCode >= 300) {
-        throw new Error(data.message || `Flutterwave transfer request failed with status ${statusCode}.`);
-    }
-    if (data.status !== 'success') {
-        throw new Error(data.message || 'Flutterwave did not create the transfer.');
+async function getFlutterwaveConvertedAmount(amount, destinationCurrency) {
+    const ratesUrl = new URL('https://api.flutterwave.com/v3/transfers/rates');
+    ratesUrl.searchParams.set('amount', String(amount));
+    ratesUrl.searchParams.set('destination_currency', destinationCurrency);
+    ratesUrl.searchParams.set('source_currency', 'NGN');
+
+    let rateError;
+    try {
+        const { statusCode, data } = await requestFlutterwaveApi(ratesUrl, 'GET');
+        if (statusCode < 200 || statusCode >= 300 || data?.status !== 'success') {
+            throw new Error(data?.message || `Flutterwave FX request failed with status ${statusCode}.`);
+        }
+
+        const quote = Array.isArray(data.data) ? data.data[0] : data.data;
+        const convertedQuote = Number(quote?.destination?.amount);
+        if (Number.isFinite(convertedQuote) && convertedQuote > 0) {
+            return Number(convertedQuote.toFixed(2));
+        }
+
+        const rate = Number(quote?.rate);
+        const convertedByRate = amount * rate;
+        if (Number.isFinite(rate) && rate > 0 && Number.isFinite(convertedByRate) && convertedByRate > 0) {
+            return Number(convertedByRate.toFixed(2));
+        }
+        throw new Error('Flutterwave returned an invalid NGN conversion quote.');
+    } catch (err) {
+        rateError = err;
     }
 
-    return data;
+    // Fallback rates are destination-currency units per one NGN.
+    const fallbackRateName = `NGN_${destinationCurrency}_RATE`;
+    const fallbackRateValue = process.env[fallbackRateName];
+    if (fallbackRateValue != null && fallbackRateValue.trim() !== '') {
+        const fallbackRate = Number(fallbackRateValue);
+        const convertedByFallback = amount * fallbackRate;
+        if (Number.isFinite(fallbackRate) && fallbackRate > 0 &&
+            Number.isFinite(convertedByFallback) && convertedByFallback > 0) {
+            console.warn(`Flutterwave FX lookup failed; using configured ${fallbackRateName} fallback.`);
+            return Number(convertedByFallback.toFixed(2));
+        }
+        throw new Error(`Configured ${fallbackRateName} must be a positive destination-currency-per-NGN rate.`);
+    }
+
+    throw new Error(
+        `Unable to convert NGN royalty to ${destinationCurrency}; Flutterwave FX lookup failed and ${fallbackRateName} is not configured: ${rateError.message}`
+    );
+}
+
+function getFlutterwaveCallbackUrl() {
+    const configuredUrl = process.env.APP_URL || process.env.RENDER_EXTERNAL_URL;
+    if (!configuredUrl) return null;
+
+    try {
+        const baseUrl = new URL(configuredUrl);
+        const hostname = baseUrl.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+        if (baseUrl.protocol !== 'https:' || baseUrl.username || baseUrl.password ||
+            baseUrl.search || baseUrl.hash || !hostname.includes('.') || isIP(hostname) ||
+            /(?:^|\.)(?:localhost|local|internal|test|invalid|example)$/.test(hostname)) {
+            throw new Error('Callback URL must use a public HTTPS hostname.');
+        }
+        return new URL('/api/flutterwave-webhook', baseUrl.origin).toString();
+    } catch (err) {
+        console.warn(`Flutterwave callback URL omitted: ${err.message}`);
+        return null;
+    }
 }
 
 function createFlutterwaveReference(reference) {
@@ -1190,9 +1271,13 @@ app.post('/webhook/paystack', async (req, res) => {
                     return res.status(500).send('Author payout profile lookup failed');
                 }
 
-                if (authorProfile?.payout_region === 'international') {
+                const payoutCurrency = String(authorProfile?.payout_currency || '').trim().toUpperCase();
+                const hasInternationalPayout = Boolean(authorProfile?.intl_payout_details) &&
+                    (authorProfile.payout_region === 'international' ||
+                        (payoutCurrency && payoutCurrency !== 'NGN'));
+                if (hasInternationalPayout) {
                     const beneficiary = authorProfile.intl_payout_details;
-                    if (!beneficiary || !authorProfile.payout_currency) {
+                    if (!beneficiary || !payoutCurrency) {
                         console.error(`International payout profile is incomplete for author ${work.author_id}.`);
                         return res.status(500).send('International author payout profile is incomplete');
                     }
@@ -1209,21 +1294,36 @@ app.post('/webhook/paystack', async (req, res) => {
                         return res.status(500).send('Flutterwave sender metadata is not configured');
                     }
 
-                    const royaltyAmount = Number((amountPaid * 0.8).toFixed(2));
-                    if (royaltyAmount <= 0) {
+                    if (String(event.data.currency || '').trim().toUpperCase() !== 'NGN') {
+                        console.error(`Cannot calculate NGN royalty from Paystack currency ${event.data.currency || 'missing'}.`);
+                        return res.status(500).send('Paystack purchase currency must be NGN for international payouts');
+                    }
+
+                    const ngnRoyaltyAmount = Number((amountPaid * 0.8).toFixed(2));
+                    if (!Number.isFinite(ngnRoyaltyAmount) || ngnRoyaltyAmount <= 0) {
                         console.error(`Invalid Flutterwave royalty amount for Paystack reference ${reference}.`);
                         return res.status(500).send('Invalid author royalty amount');
                     }
 
+                    const convertedRoyaltyAmount = payoutCurrency === 'NGN'
+                        ? ngnRoyaltyAmount
+                        : await getFlutterwaveConvertedAmount(ngnRoyaltyAmount, payoutCurrency);
+                    if (!Number.isFinite(convertedRoyaltyAmount) || convertedRoyaltyAmount <= 0) {
+                        console.error(`Invalid converted royalty amount for Paystack reference ${reference}.`);
+                        return res.status(500).send('Invalid converted author royalty amount');
+                    }
+
+                    const callbackUrl = getFlutterwaveCallbackUrl();
                     const transferDetails = {
                         ...(beneficiary.account_bank ? { account_bank: beneficiary.account_bank } : {}),
                         account_number: beneficiary.account_number,
-                        amount: royaltyAmount,
-                        currency: authorProfile.payout_currency,
+                        amount: convertedRoyaltyAmount,
+                        currency: payoutCurrency,
                         debit_currency: 'NGN',
                         narration: `GleanWord author royalty for ${corpusId}`,
                         reference: createFlutterwaveReference(reference),
                         beneficiary_name: beneficiary.beneficiary_name,
+                        ...(callbackUrl ? { callback_url: callbackUrl } : {}),
                         ...(beneficiary.beneficiary_address ? { beneficiary_address: beneficiary.beneficiary_address } : {}),
                         ...(beneficiary.beneficiary_country ? { beneficiary_country: beneficiary.beneficiary_country } : {}),
                         ...(beneficiary.routing_number ? { routing_number: beneficiary.routing_number } : {}),
@@ -1252,25 +1352,56 @@ app.post('/webhook/paystack', async (req, res) => {
                             { metaname: 'sender_country', metavalue: senderCountry }
                         ]
                     };
-                    const transferResponse = await createFlutterwaveTransfer(transferDetails);
-                    const transferId = transferResponse.data?.id;
-                    const transferReference = transferResponse.data?.reference || transferDetails.reference;
-                    const { error: royaltyError } = await supabaseAdmin
+
+                    const { data: royaltyRecord, error: royaltyInsertError } = await supabaseAdmin
                         .from('author_royalties')
                         .insert({
                             author_id: work.author_id,
                             corpus_id: corpusId,
                             paystack_reference: reference,
-                            flutterwave_transfer_id: transferId == null ? null : String(transferId),
-                            flutterwave_reference: transferReference,
-                            amount: royaltyAmount,
-                            currency: authorProfile.payout_currency,
-                            status: transferResponse.data?.status || 'PENDING'
-                        });
+                            flutterwave_transfer_id: null,
+                            flutterwave_reference: transferDetails.reference,
+                            amount: convertedRoyaltyAmount,
+                            currency: payoutCurrency,
+                            status: 'PENDING'
+                        })
+                        .select('id')
+                        .single();
 
-                    if (royaltyError) {
-                        console.error('Failed to store author royalty transfer:', royaltyError);
+                    if (royaltyInsertError || !royaltyRecord) {
+                        if (royaltyInsertError?.code === '23505') {
+                            const { data: existingRoyalty, error: existingRoyaltyError } = await supabaseAdmin
+                                .from('author_royalties')
+                                .select('id, status')
+                                .eq('paystack_reference', reference)
+                                .maybeSingle();
+
+                            if (existingRoyaltyError) {
+                                console.error('Failed to check existing author royalty transfer:', existingRoyaltyError);
+                                return res.status(500).send('Author royalty transfer lookup failed');
+                            }
+                            if (existingRoyalty) {
+                                console.log(`Skipping duplicate royalty processing for Paystack reference ${reference}.`);
+                                return res.sendStatus(200);
+                            }
+                        }
+
+                        console.error('Failed to create pending author royalty transfer:', royaltyInsertError);
                         return res.status(500).send('Author royalty transfer logging failed');
+                    }
+
+                    const transferResponse = await createFlutterwaveTransfer(transferDetails);
+                    const transferId = transferResponse.data?.id;
+                    if (transferId != null) {
+                        const { error: royaltyUpdateError } = await supabaseAdmin
+                            .from('author_royalties')
+                            .update({ flutterwave_transfer_id: String(transferId) })
+                            .eq('id', royaltyRecord.id);
+
+                        if (royaltyUpdateError) {
+                            console.error('Failed to save Flutterwave transfer ID:', royaltyUpdateError);
+                            return res.status(500).send('Author royalty transfer update failed');
+                        }
                     }
 
                     console.log(
@@ -1301,7 +1432,7 @@ app.post('/webhook/paystack', async (req, res) => {
     }
 });
 
-app.post('/api/flutterwave-webhook', (req, res) => {
+app.post('/api/flutterwave-webhook', async (req, res) => {
     const signature = req.headers['verif-hash'];
     const secretHash = process.env.FLW_SECRET_HASH;
 
@@ -1315,14 +1446,12 @@ app.post('/api/flutterwave-webhook', (req, res) => {
     }
 
     const { id, reference, status, complete_message: completeMessage } = event.data || {};
-    res.status(200).end();
-
     if (!['SUCCESSFUL', 'FAILED'].includes(status)) {
         console.warn('Ignoring Flutterwave transfer.completed event with an unsupported status.');
-        return;
+        return res.sendStatus(200);
     }
 
-    void (async () => {
+    try {
         let royalty;
 
         if (id != null) {
@@ -1349,11 +1478,11 @@ app.post('/api/flutterwave-webhook', (req, res) => {
 
         if (!royalty) {
             console.warn(`No author royalty record found for Flutterwave transfer ${id || reference || 'without an ID or reference'}.`);
-            return;
+            return res.sendStatus(200);
         }
 
         if (['SUCCESSFUL', 'FAILED'].includes(royalty.status)) {
-            return;
+            return res.sendStatus(200);
         }
 
         const updates = {
@@ -1377,9 +1506,11 @@ app.post('/api/flutterwave-webhook', (req, res) => {
         if (!data) {
             console.log(`Flutterwave royalty transfer ${id || reference} was already finalized.`);
         }
-    })().catch(error => {
+        return res.sendStatus(200);
+    } catch (error) {
         console.error('Failed to update author royalty from Flutterwave webhook:', error);
-    });
+        return res.sendStatus(500);
+    }
 });
 
 app.use((err, req, res, next) => {
