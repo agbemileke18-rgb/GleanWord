@@ -4583,7 +4583,7 @@ function updateInternationalCurrencyFields() {
         'international-swift-code-input',
         'international-swift-code-group',
         Boolean(requirements && (requirements.swift || requirements.routing !== 'hidden')),
-        Boolean(requirements?.swift)
+        false
     );
     configureInternationalField(
         'international-destination-branch-input',
@@ -4595,7 +4595,7 @@ function updateInternationalCurrencyFields() {
         'international-beneficiary-address-input',
         'international-beneficiary-address-group',
         Boolean(requirements?.address),
-        Boolean(requirements?.address)
+        false
     );
     configureInternationalField(
         'international-beneficiary-country-input',
@@ -4662,6 +4662,7 @@ document.getElementById('bank-onboarding-form')?.addEventListener('submit', asyn
     let payoutDetails;
 
     if (payoutRegion === 'international') {
+        const swiftCode = document.getElementById('international-swift-code-input').value.trim();
         payoutDetails = {
             currency: document.getElementById('payout-currency-input').value,
             beneficiary_name: document.getElementById('international-account-holder-input').value.trim(),
@@ -4669,7 +4670,7 @@ document.getElementById('bank-onboarding-form')?.addEventListener('submit', asyn
             account_bank: document.getElementById('international-account-bank-input').value.trim(),
             account_number: document.getElementById('international-account-number-input').value.trim(),
             routing_number: document.getElementById('international-routing-number-input').value.trim(),
-            swift_code: document.getElementById('international-swift-code-input').value.trim(),
+            ...(swiftCode ? { swift_code: swiftCode } : {}),
             destination_branch_code: document.getElementById('international-destination-branch-input').value.trim(),
             beneficiary_address: document.getElementById('international-beneficiary-address-input').value.trim(),
             beneficiary_country: document.getElementById('international-beneficiary-country-input').value.trim().toUpperCase()

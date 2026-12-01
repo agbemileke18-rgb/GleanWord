@@ -93,9 +93,9 @@ const BANK_CODE_TO_NAME = {
 };
 
 const INTERNATIONAL_PAYOUT_REQUIREMENTS = {
-    USD: { bankName: true, accountBank: false, routingNumber: true, swiftCode: true, address: true },
-    GBP: { bankName: true, accountBank: false, routingNumber: false, swiftCode: true, address: true },
-    EUR: { bankName: true, accountBank: false, routingNumber: false, swiftCode: true, address: true },
+    USD: { bankName: true, accountBank: false, routingNumber: true, swiftCode: false, address: false },
+    GBP: { bankName: true, accountBank: false, routingNumber: false, swiftCode: false, address: false },
+    EUR: { bankName: true, accountBank: false, routingNumber: false, swiftCode: false, address: false },
     GHS: { bankName: false, accountBank: true, routingNumber: false, swiftCode: false, address: false, branchCode: true },
     KES: { bankName: false, accountBank: true, routingNumber: false, swiftCode: false, address: false },
     ZAR: { bankName: false, accountBank: true, routingNumber: false, swiftCode: false, address: false },
@@ -1068,7 +1068,7 @@ app.post('/api/register-international-payout', async (req, res) => {
             routing_number: normalizedRoutingNumber || null,
             swift_code: normalizedSwiftCode || null,
             beneficiary_name: normalizedBeneficiaryName,
-            beneficiary_address: normalizedBeneficiaryAddress,
+            beneficiary_address: normalizedBeneficiaryAddress || null,
             beneficiary_country: normalizedBeneficiaryCountry,
             destination_branch_code: normalizedDestinationBranchCode || null,
             currency: normalizedCurrency
