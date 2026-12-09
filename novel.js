@@ -4049,7 +4049,7 @@ function showHelpSupportModal() {
             <strong style="color:#fff; display:block; margin-bottom:4px;">Need further assistance?</strong>
             <p style="margin:0; color:#aaa; font-size:13px;">
               If you encounter any bugs or payment issues, reach out to support at
-              <a href="mailto:agbemileke18@gmail.com" style="color:#6366f1; font-weight:bold; text-decoration:underline;">agbemileke18@gmail.com</a>.
+              <a href="mailto:hello@gleanword.com" style="color:#6366f1; font-weight:bold; text-decoration:underline;">hello@gleanword.com</a>.
              </p>
         </div>
         </div>
