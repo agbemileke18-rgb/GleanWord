@@ -12,6 +12,40 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>GleanWord - Novels, Poetry, Grammar & Literature</title>
+  <link rel="canonical" href="https://gleanword.com/" />
+  <script>
+    (() => {
+      const canonicalLinks = document.querySelectorAll('link[rel="canonical"]');
+      const canonicalLink = canonicalLinks[0] || document.createElement('link');
+      canonicalLinks.forEach((link, index) => {
+        if (index > 0) link.remove();
+      });
+
+      if (!canonicalLink.parentNode) {
+        canonicalLink.rel = 'canonical';
+        document.head.appendChild(canonicalLink);
+      }
+
+      const updateCanonicalUrl = () => {
+        const bookSlug = new URLSearchParams(window.location.search).get('book');
+        canonicalLink.href = bookSlug
+          ? `https://gleanword.com/?book=${encodeURIComponent(bookSlug)}`
+          : 'https://gleanword.com/';
+      };
+
+      updateCanonicalUrl();
+      window.addEventListener('popstate', updateCanonicalUrl);
+
+      ['pushState', 'replaceState'].forEach((method) => {
+        const originalMethod = window.history[method];
+        window.history[method] = function (...args) {
+          const result = originalMethod.apply(this, args);
+          updateCanonicalUrl();
+          return result;
+        };
+      });
+    })();
+  </script>
   <link rel="stylesheet" href="novel.css?v=71" />
   <link rel="manifest" href="manifest.json" />
 </head>
