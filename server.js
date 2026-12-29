@@ -3,6 +3,8 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const { createClient } = require('@supabase/supabase-js');
+const { DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } = require('@aws-sdk/client-s3');
+const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 const crypto = require('crypto');
 const https = require('https');
 const { isIP } = require('node:net');
@@ -43,9 +45,65 @@ const supabaseAdmin = createClient(
     process.env.SUPABASE_SERVICE_ROLE_KEY
 );
 
-const MAX_BOOK_UPLOAD_BYTES = 50 * 1024 * 1024;
+const MAX_SMALL_BOOK_UPLOAD_BYTES = 50 * 1024 * 1024;
+const R2_UPLOAD_THRESHOLD_BYTES = 45 * 1024 * 1024;
+const MAX_BOOK_UPLOAD_BYTES = 100 * 1024 * 1024;
 const TEXT_DOCUMENT_CATEGORIES = ['novel', 'grammar', 'literature', 'poetry'];
 const SUPPORTED_DOCUMENT_CATEGORIES = [...TEXT_DOCUMENT_CATEGORIES, 'comic'];
+
+function getR2Config() {
+    const { R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY } = process.env;
+    if (!R2_ACCOUNT_ID || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY) {
+        const error = new Error('R2 storage is not configured.');
+        error.status = 503;
+        throw error;
+    }
+    return {
+        bucket: process.env.R2_BUCKET_NAME || 'gleanword-bucket',
+        client: new S3Client({
+            region: 'auto',
+            endpoint: `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+            credentials: {
+                accessKeyId: R2_ACCESS_KEY_ID,
+                secretAccessKey: R2_SECRET_ACCESS_KEY
+            }
+        })
+    };
+}
+
+async function readR2Object(objectKey) {
+    const { bucket, client } = getR2Config();
+    const object = await client.send(new GetObjectCommand({
+        Bucket: bucket,
+        Key: objectKey
+    }));
+    if (!object.Body) throw new Error('The R2 source object has no content.');
+    if (Number(object.ContentLength) > MAX_BOOK_UPLOAD_BYTES) {
+        throw Object.assign(new Error('The source file exceeds the 100 MB limit.'), { status: 413 });
+    }
+    const bytes = await object.Body.transformToByteArray();
+    const buffer = Buffer.from(bytes);
+    if (buffer.length > MAX_BOOK_UPLOAD_BYTES) {
+        throw Object.assign(new Error('The source file exceeds the 100 MB limit.'), { status: 413 });
+    }
+    return { buffer, contentType: object.ContentType || null };
+}
+
+async function listR2Objects(prefix) {
+    const { bucket, client } = getR2Config();
+    const keys = [];
+    let continuationToken;
+    do {
+        const result = await client.send(new ListObjectsV2Command({
+            Bucket: bucket,
+            Prefix: prefix,
+            ContinuationToken: continuationToken
+        }));
+        keys.push(...(result.Contents || []).map(object => object.Key).filter(Boolean));
+        continuationToken = result.IsTruncated ? result.NextContinuationToken : undefined;
+    } while (continuationToken);
+    return { bucket, client, keys };
+}
 
 function logImportSupabaseError(requestId, stage, error) {
     console.error(`[import:${requestId}] ${stage} Supabase error`, {
@@ -291,7 +349,7 @@ app.post('/api/author/manage-work', async (req, res) => {
 
         const { data: work, error: workError } = await supabaseAdmin
             .from('works')
-            .select('id, author_id, status, source_file_path')
+            .select('id, author_id, status, source_file_path, source_file_provider')
             .eq('id', workId)
             .eq('author_id', user.id)
             .maybeSingle();
@@ -377,14 +435,35 @@ app.post('/api/author/manage-work', async (req, res) => {
         }
 
         const uploadPrefix = `${user.id}/${work.id}`;
-        if (work.source_file_path && !work.source_file_path.startsWith(`${uploadPrefix}/`)) {
+        if (work.source_file_path && work.source_file_provider !== 'r2' &&
+            !work.source_file_path.startsWith(`${uploadPrefix}/`)) {
             throw new Error('The saved source file path is outside this author’s work folder; deletion was stopped.');
         }
         const [rawFiles, comicFiles] = await Promise.all([
             listStorageFilesRecursively('book-uploads', uploadPrefix),
             listStorageFilesRecursively('comic-pages', work.id)
         ]);
-        if (work.source_file_path) rawFiles.push(work.source_file_path);
+        if (work.source_file_path && work.source_file_provider !== 'r2') rawFiles.push(work.source_file_path);
+
+        if (work.source_file_provider === 'r2') {
+            if (!work.source_file_path?.startsWith(`${uploadPrefix}/`)) {
+                throw new Error('The saved R2 source key is outside this author’s work folder; deletion was stopped.');
+            }
+            const { bucket, client, keys } = await listR2Objects(`${uploadPrefix}/`);
+            if (!keys.includes(work.source_file_path)) keys.push(work.source_file_path);
+            for (let offset = 0; offset < keys.length; offset += 1000) {
+                const result = await client.send(new DeleteObjectsCommand({
+                    Bucket: bucket,
+                    Delete: {
+                        Objects: keys.slice(offset, offset + 1000).map(Key => ({ Key })),
+                        Quiet: true
+                    }
+                }));
+                if (result.Errors?.length) {
+                    throw new Error(`Could not remove R2 source object ${result.Errors[0].Key}: ${result.Errors[0].Message}`);
+                }
+            }
+        }
 
         for (const [bucketName, paths] of [
             ['book-uploads', [...new Set(rawFiles)]],
@@ -667,6 +746,150 @@ async function renderComicPdfPages(buffer, onPage, onPageStart = () => {}, onRen
     }
 }
 
+app.post('/api/author/presign-book-upload', async (req, res) => {
+    try {
+        const authorization = req.headers.authorization || '';
+        const accessToken = authorization.match(/^Bearer\s+(.+)$/i)?.[1];
+        if (!accessToken) return res.status(401).json({ error: 'Sign in to upload a book.' });
+
+        const { data: { user }, error: authError } = await supabaseAdmin.auth.getUser(accessToken);
+        if (authError || !user) return res.status(401).json({ error: 'Your session has expired. Please sign in again.' });
+
+        const { workId, fileName, fileType, fileSize } = req.body || {};
+        if (typeof workId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(workId)) {
+            return res.status(400).json({ error: 'A valid work ID is required.' });
+        }
+        if (!Number.isSafeInteger(fileSize) || fileSize <= R2_UPLOAD_THRESHOLD_BYTES || fileSize > MAX_BOOK_UPLOAD_BYTES) {
+            return res.status(400).json({ error: 'R2 uploads must be larger than 45 MB and no larger than 100 MB.' });
+        }
+        const extension = String(fileType || '').toLowerCase();
+        if (!['pdf', 'docx'].includes(extension) || typeof fileName !== 'string' || !fileName.trim()) {
+            return res.status(400).json({ error: 'Choose a PDF or DOCX file.' });
+        }
+
+        const { data: work, error: workError } = await supabaseAdmin
+            .from('works')
+            .select('id, category')
+            .eq('id', workId)
+            .eq('author_id', user.id)
+            .maybeSingle();
+        if (workError) throw workError;
+        if (!work) return res.status(404).json({ error: 'The work could not be found for this author.' });
+        if (!SUPPORTED_DOCUMENT_CATEGORIES.includes(work.category) ||
+            (work.category === 'comic' && extension !== 'pdf')) {
+            return res.status(400).json({ error: 'The source file type or book category is not supported.' });
+        }
+
+        const contentType = extension === 'pdf'
+            ? 'application/pdf'
+            : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+        const safeFileName = fileName.replace(/[^\w.-]+/g, '_') || `source.${extension}`;
+        const objectKey = `${user.id}/${work.id}/${Date.now()}_${crypto.randomUUID()}_${safeFileName}`;
+        const { bucket, client } = getR2Config();
+        const uploadUrl = await getSignedUrl(client, new PutObjectCommand({
+            Bucket: bucket,
+            Key: objectKey,
+            ContentType: contentType,
+            ContentLength: fileSize
+        }), { expiresIn: 600 });
+        const { error: metadataError } = await supabaseAdmin
+            .from('works')
+            .update({
+                source_file_path: objectKey,
+                source_file_type: extension,
+                source_file_provider: 'r2'
+            })
+            .eq('id', work.id)
+            .eq('author_id', user.id);
+        if (metadataError) throw metadataError;
+        return res.json({
+            uploadUrl,
+            objectKey,
+            provider: 'r2',
+            contentType,
+            expiresIn: 600
+        });
+    } catch (error) {
+        console.error('Could not create R2 upload URL:', error?.stack || error);
+        return res.status(error.status || 500).json({ error: error.message || 'Could not prepare the book upload.' });
+    }
+});
+
+app.get('/api/works/:workId/source-download', async (req, res) => {
+    try {
+        const authorization = req.headers.authorization || '';
+        const accessToken = authorization.match(/^Bearer\s+(.+)$/i)?.[1];
+        if (!accessToken) return res.status(401).json({ error: 'Sign in to download this book.' });
+
+        const { data: { user }, error: authError } = await supabaseAdmin.auth.getUser(accessToken);
+        if (authError || !user) return res.status(401).json({ error: 'Your session has expired. Please sign in again.' });
+
+        const { workId } = req.params;
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(workId)) {
+            return res.status(400).json({ error: 'A valid work ID is required.' });
+        }
+        const { data: work, error: workError } = await supabaseAdmin
+            .from('works')
+            .select('id, author_id, title, access_type, source_file_path, source_file_type, source_file_provider')
+            .eq('id', workId)
+            .maybeSingle();
+        if (workError) throw workError;
+        if (!work || !work.source_file_path) return res.status(404).json({ error: 'The original source file is unavailable.' });
+
+        let hasAccess = work.author_id === user.id;
+        if (!hasAccess && work.access_type === 'purchase') {
+            const { data: purchase, error: purchaseError } = await supabaseAdmin
+                .from('user_purchases')
+                .select('corpus_id')
+                .eq('corpus_id', work.id)
+                .eq('user_id', user.id)
+                .maybeSingle();
+            if (purchaseError) throw purchaseError;
+            hasAccess = Boolean(purchase);
+        } else if (!hasAccess && work.access_type === 'subscription') {
+            const { data: profile, error: profileError } = await supabaseAdmin
+                .from('profiles')
+                .select('is_subscribed')
+                .eq('id', user.id)
+                .maybeSingle();
+            if (profileError) throw profileError;
+            hasAccess = profile?.is_subscribed === true;
+        } else if (!hasAccess && work.access_type !== 'purchase' && work.access_type !== 'subscription') {
+            hasAccess = true;
+        }
+        if (!hasAccess) return res.status(403).json({ error: 'You do not have access to this book.' });
+
+        const provider = work.source_file_provider || 'supabase';
+        let downloadUrl;
+        if (provider === 'r2') {
+            if (!work.source_file_path.startsWith(`${work.author_id}/${work.id}/`)) {
+                throw new Error('The saved R2 source key is outside this author’s work folder.');
+            }
+            const { bucket, client } = getR2Config();
+            const extension = ['pdf', 'docx'].includes(work.source_file_type) ? work.source_file_type : 'pdf';
+            const fileName = `${String(work.title || 'book').replace(/[^\w.-]+/g, '_')}.${extension}`;
+            downloadUrl = await getSignedUrl(client, new GetObjectCommand({
+                Bucket: bucket,
+                Key: work.source_file_path,
+                ResponseContentDisposition: `attachment; filename="${fileName}"`
+            }), { expiresIn: 300 });
+        } else if (provider === 'supabase') {
+            const { data, error } = await supabaseAdmin.storage
+                .from('book-uploads')
+                .createSignedUrl(work.source_file_path, 300, { download: true });
+            if (error) throw error;
+            downloadUrl = data.signedUrl;
+        } else {
+            throw new Error('The saved source provider is not supported.');
+        }
+        res.set('Cache-Control', 'no-store');
+        return res.json({ downloadUrl, expiresIn: 300 });
+    } catch (error) {
+        console.error('Could not create authorized source download URL:', error?.stack || error);
+        return res.status(error.status || 500).json({ error: error.message || 'Could not prepare the book download.' });
+    }
+});
+
 app.post('/api/import-book', async (req, res) => {
     const requestId = crypto.randomUUID();
     let uploadedPagePaths = [];
@@ -700,6 +923,7 @@ app.post('/api/import-book', async (req, res) => {
             workId: requestedWorkId,
             sourceFilePath,
             sourceFileType,
+            sourceFileProvider,
             sourceFileName,
             sourceFileMimeType,
             sourceFileSize
@@ -734,11 +958,13 @@ app.post('/api/import-book', async (req, res) => {
         }
 
         const fileType = String(sourceFileType || '').toLowerCase();
+        const fileProvider = String(sourceFileProvider || 'supabase').toLowerCase();
         console.log(`[import:${requestId}] Work category and file type`, {
             category: work.category,
             fileType
         });
         if (!['pdf', 'docx'].includes(fileType) ||
+            !['supabase', 'r2'].includes(fileProvider) ||
             !SUPPORTED_DOCUMENT_CATEGORIES.includes(work.category) ||
             (work.category === 'comic' && fileType !== 'pdf')) {
             return res.status(400).json({ error: 'The source file type or book category is not supported.' });
@@ -772,35 +998,57 @@ app.post('/api/import-book', async (req, res) => {
             return res.status(409).json({ error: 'This work already has content. Import requires an empty work.' });
         }
 
-        importStep = 'source file download';
-        console.log(`[import:${requestId}] Stage started: ${importStep} from book-uploads`, {
-            sourceFilePath
-        });
-        const { data: sourceFile, error: downloadError } = await runImportSupabaseOperation(
-            requestId,
-            'book-uploads storage download',
-            () => supabaseAdmin.storage
-                .from('book-uploads')
-                .download(sourceFilePath)
-        );
-        if (downloadError || !sourceFile) {
-            console.error('Private source file download failed:', downloadError);
-            return res.status(500).json({ error: 'Could not read the uploaded source file.' });
+        let buffer;
+        let sourceContentType;
+        if (fileProvider === 'r2') {
+            if (!sourceFilePath.startsWith(expectedPathPrefix)) {
+                return res.status(400).json({ error: 'The R2 source file key is invalid.' });
+            }
+            if (Number(sourceFileSize) <= R2_UPLOAD_THRESHOLD_BYTES) {
+                return res.status(400).json({ error: 'R2 is reserved for source files larger than 45 MB.' });
+            }
+            importStep = 'R2 source file download';
+            console.log(`[import:${requestId}] Stage started: ${importStep}`, { sourceFilePath });
+            const sourceObject = await readR2Object(sourceFilePath);
+            buffer = sourceObject.buffer;
+            sourceContentType = sourceObject.contentType;
+            if (buffer.length <= R2_UPLOAD_THRESHOLD_BYTES) {
+                return res.status(400).json({ error: 'The R2 source file must be larger than 45 MB.' });
+            }
+        } else {
+            importStep = 'source file download';
+            console.log(`[import:${requestId}] Stage started: ${importStep} from book-uploads`, {
+                sourceFilePath
+            });
+            const { data: sourceFile, error: downloadError } = await runImportSupabaseOperation(
+                requestId,
+                'book-uploads storage download',
+                () => supabaseAdmin.storage
+                    .from('book-uploads')
+                    .download(sourceFilePath)
+            );
+            if (downloadError || !sourceFile) {
+                console.error('Private source file download failed:', downloadError);
+                return res.status(500).json({ error: 'Could not read the uploaded source file.' });
+            }
+            if (sourceFile.size > MAX_SMALL_BOOK_UPLOAD_BYTES) {
+                return res.status(413).json({ error: 'The source file exceeds the 50 MB limit.' });
+            }
+            buffer = Buffer.from(await sourceFile.arrayBuffer());
+            sourceContentType = sourceFile.type || null;
         }
-
-        if (sourceFile.size > MAX_BOOK_UPLOAD_BYTES) {
-            return res.status(413).json({ error: 'The source file exceeds the 50 MB limit.' });
-        }
-
-        const buffer = Buffer.from(await sourceFile.arrayBuffer());
         console.log(`[import:${requestId}] book-uploads source download finished`, {
             bytes: buffer.length,
             reportedBytes: Number.isFinite(Number(sourceFileSize)) ? Number(sourceFileSize) : null,
             originalname: sourceFileName || sourceFilePath.split('/').pop(),
-            mimetype: sourceFileMimeType || sourceFile.type || null
+            mimetype: sourceFileMimeType || sourceContentType || null,
+            provider: fileProvider
         });
-        if (buffer.length > MAX_BOOK_UPLOAD_BYTES) {
+        if (fileProvider === 'supabase' && buffer.length > MAX_SMALL_BOOK_UPLOAD_BYTES) {
             return res.status(413).json({ error: 'The source file exceeds the 50 MB limit.' });
+        }
+        if (buffer.length > MAX_BOOK_UPLOAD_BYTES) {
+            return res.status(413).json({ error: 'The source file exceeds the 100 MB limit.' });
         }
 
         if (fileType === 'pdf' && buffer.subarray(0, 5).toString() !== '%PDF-') {
@@ -819,7 +1067,8 @@ app.post('/api/import-book', async (req, res) => {
                 .from('works')
                 .update({
                     source_file_path: sourceFilePath,
-                    source_file_type: fileType
+                    source_file_type: fileType,
+                    source_file_provider: fileProvider
                 })
                 .eq('id', work.id)
                 .eq('author_id', user.id)

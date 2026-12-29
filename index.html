@@ -46,7 +46,7 @@
       });
     })();
   </script>
-  <link rel="stylesheet" href="novel.css?v=71" />
+  <link rel="stylesheet" href="novel.css?v=72" />
   <link rel="manifest" href="manifest.json" />
 </head>
 
@@ -171,6 +171,7 @@
 
     <div class="reader-header">
       <h1 id="reader-book-title">Book Title</h1>
+      <button id="download-original-book-btn" class="btn-secondary" type="button" hidden>Download original</button>
       <p id="reader-section-title"
         style="text-transform: uppercase; letter-spacing: 2px; color: gray; margin: 5px 0; font-weight: bold;"></p>
       <h2 id="reader-chapter-title">Chapter 1</h2>
@@ -561,8 +562,8 @@
           <input type="file" id="documentImportFileInput"
             accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             style="width: 100%; padding: 6px; border: 1px solid #ccc; border-radius: 4px; font-size: 0.85rem;" />
-          <small style="display: block; margin-top: 5px; opacity: 0.75;">Maximum file size: 50 MB. Comic imports require
-            PDF.</small>
+          <small style="display: block; margin-top: 5px; opacity: 0.75;">Maximum file size: 100 MB. Files over 45 MB
+            upload directly to private R2 storage. Comic imports require PDF.</small>
         </div>
 
         <div id="text-content-container">
@@ -902,7 +903,7 @@
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://js.paystack.co/v1/inline.js"></script>
-  <script type="module" src="./novel.js?v=71"></script>
+  <script type="module" src="./novel.js?v=72"></script>
 </body>
 
 </html>

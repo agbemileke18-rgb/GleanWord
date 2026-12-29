@@ -625,8 +625,34 @@ async function openBookDetailsModal(work) {
 let currentChapterIndex = 0;
 let currentWorkChapters = [];
 
+document.getElementById('download-original-book-btn')?.addEventListener('click', async () => {
+    const downloadWindow = window.open('about:blank', '_blank');
+    if (!downloadWindow) {
+        alert('Allow pop-ups to download the original book.');
+        return;
+    }
+    downloadWindow.opener = null;
+    try {
+        const activeSupabase = window.supabaseClient || supabaseClient;
+        const { data: { session } } = await activeSupabase.auth.getSession();
+        if (!session?.access_token) throw new Error('Sign in to download the original book.');
+
+        const response = await fetch(
+            `${BACKEND_API_BASE_URL}/works/${encodeURIComponent(window.currentwork.id)}/source-download`,
+            { headers: { Authorization: `Bearer ${session.access_token}` } }
+        );
+        const { downloadUrl } = await readBackendApiResponse(response, 'Prepare book download');
+        downloadWindow.location.replace(downloadUrl);
+    } catch (error) {
+        downloadWindow.close();
+        alert(error.message || 'Could not prepare the book download.');
+    }
+});
+
 async function openReaderForWork(work) {
     window.currentwork = work;
+    const downloadOriginalButton = document.getElementById('download-original-book-btn');
+    if (downloadOriginalButton) downloadOriginalButton.hidden = !work.source_file_path;
     trackEvent('view_book', {
         book_id: work.id,
         book_title: work.title,
@@ -1439,6 +1465,8 @@ const textContentContainer = document.getElementById('text-content-container');
 const comicUploadBox = document.getElementById('comicUploadContainer');
 const textContentInput = document.getElementById('modal-corpus-content');
 const documentImportInput = document.getElementById('documentImportFileInput');
+const LARGE_BOOK_UPLOAD_THRESHOLD_BYTES = 45 * 1024 * 1024;
+const MAX_BOOK_UPLOAD_BYTES = 100 * 1024 * 1024;
 
 function toggleCorpusInputFields() {
     const category = categorySelect.value;
@@ -1467,8 +1495,8 @@ function toggleCorpusInputFields() {
 categorySelect.addEventListener('change', toggleCorpusInputFields);
 documentImportInput?.addEventListener('change', () => {
     const file = documentImportInput.files?.[0];
-    if (file && file.size > 50 * 1024 * 1024) {
-        alert('The selected document exceeds the 50 MB limit.');
+    if (file && file.size > MAX_BOOK_UPLOAD_BYTES) {
+        alert('The selected document exceeds the 100 MB limit.');
         documentImportInput.value = '';
     }
     toggleCorpusInputFields();
@@ -1884,8 +1912,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!WORK_CATEGORY_VALUES.includes(category)) {
             return alert('Choose a valid work category.');
         }
-        if (documentFile && documentFile.size > 50 * 1024 * 1024) {
-            return alert('The selected document exceeds the 50 MB limit.');
+        if (documentFile && documentFile.size > MAX_BOOK_UPLOAD_BYTES) {
+            return alert('The selected document exceeds the 100 MB limit.');
         }
         if (documentFile) {
             const extension = documentFile.name.split('.').pop()?.toLowerCase();
@@ -1970,25 +1998,64 @@ document.addEventListener('DOMContentLoaded', async () => {
                 console.log('[book-import] Work record created', { workId: workData.id, category });
 
                 const extension = documentFile.name.split('.').pop().toLowerCase();
-                const safeFileName = documentFile.name.replace(/[^\w.-]+/g, '_') || `source.${extension}`;
-                const sourceFilePath = `${currentUserId}/${workData.id}/${Date.now()}_${safeFileName}`;
                 const sourceFileType = extension;
-                console.log('[book-import] book-uploads storage upload started', {
-                    sourceFilePath,
-                    originalname: documentFile.name,
-                    mimetype: documentFile.type || null,
-                    size: documentFile.size
-                });
-                const { error: sourceUploadError } = await activeSupabase.storage
-                    .from('book-uploads')
-                    .upload(sourceFilePath, documentFile, {
-                        contentType: documentFile.type || (extension === 'pdf'
-                            ? 'application/pdf'
-                            : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
-                        upsert: false
-                    });
-                if (sourceUploadError) {
-                    console.error('[book-import] book-uploads storage upload failed', sourceUploadError);
+                let sourceFilePath;
+                let sourceFileProvider = 'supabase';
+                try {
+                    if (documentFile.size > LARGE_BOOK_UPLOAD_THRESHOLD_BYTES) {
+                        if (submitBtn) submitBtn.textContent = 'Uploading large book to secure storage...';
+                        const presignResponse = await fetch(`${BACKEND_API_BASE_URL}/author/presign-book-upload`, {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json',
+                                Authorization: `Bearer ${session.access_token}`
+                            },
+                            body: JSON.stringify({
+                                workId: workData.id,
+                                fileName: documentFile.name,
+                                fileType: sourceFileType,
+                                fileSize: documentFile.size
+                            })
+                        });
+                        const uploadDetails = await readBackendApiResponse(presignResponse, 'Prepare large book upload');
+                        sourceFilePath = uploadDetails.objectKey;
+                        sourceFileProvider = uploadDetails.provider;
+                        console.log('[book-import] R2 direct upload started', {
+                            sourceFilePath,
+                            size: documentFile.size
+                        });
+                        const r2Response = await fetch(uploadDetails.uploadUrl, {
+                            method: 'PUT',
+                            headers: { 'Content-Type': uploadDetails.contentType },
+                            body: documentFile
+                        });
+                        if (!r2Response.ok) {
+                            throw new Error(`R2 upload failed (HTTP ${r2Response.status} ${r2Response.statusText}).`);
+                        }
+                        console.log('[book-import] R2 direct upload finished', { sourceFilePath });
+                    } else {
+                        if (submitBtn) submitBtn.textContent = 'Uploading source file...';
+                        const safeFileName = documentFile.name.replace(/[^\w.-]+/g, '_') || `source.${extension}`;
+                        sourceFilePath = `${currentUserId}/${workData.id}/${Date.now()}_${safeFileName}`;
+                        console.log('[book-import] book-uploads storage upload started', {
+                            sourceFilePath,
+                            originalname: documentFile.name,
+                            mimetype: documentFile.type || null,
+                            size: documentFile.size
+                        });
+                        const { error: sourceUploadError } = await activeSupabase.storage
+                            .from('book-uploads')
+                            .upload(sourceFilePath, documentFile, {
+                                contentType: documentFile.type || (extension === 'pdf'
+                                    ? 'application/pdf'
+                                    : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+                                upsert: false
+                            });
+                        if (sourceUploadError) throw sourceUploadError;
+                        console.log('[book-import] book-uploads storage upload finished', { sourceFilePath });
+                    }
+                } catch (sourceUploadError) {
+                    console.error(`[book-import] ${sourceFileProvider} source upload failed`, sourceUploadError);
                     const { error: cleanupError } = await activeSupabase
                         .from('works')
                         .delete()
@@ -1996,7 +2063,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (cleanupError) console.error('Failed to remove work after source upload failed:', cleanupError);
                     throw sourceUploadError;
                 }
-                console.log('[book-import] book-uploads storage upload finished', { sourceFilePath });
 
                 if (submitBtn) submitBtn.textContent = 'Extracting book content...';
                 const { data: { session: activeSession } } = await activeSupabase.auth.getSession();
@@ -2018,6 +2084,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                             workId: workData.id,
                             sourceFilePath,
                             sourceFileType,
+                            sourceFileProvider,
                             sourceFileName: documentFile.name,
                             sourceFileMimeType: documentFile.type,
                             sourceFileSize: documentFile.size
