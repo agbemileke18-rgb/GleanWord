@@ -1466,7 +1466,43 @@ const comicUploadBox = document.getElementById('comicUploadContainer');
 const textContentInput = document.getElementById('modal-corpus-content');
 const documentImportInput = document.getElementById('documentImportFileInput');
 const LARGE_BOOK_UPLOAD_THRESHOLD_BYTES = 45 * 1024 * 1024;
-const MAX_BOOK_UPLOAD_BYTES = 100 * 1024 * 1024;
+const MAX_BOOK_UPLOAD_BYTES = 150 * 1024 * 1024;
+const documentUploadProgress = document.getElementById('document-upload-progress');
+const documentUploadProgressText = document.getElementById('document-upload-progress-text');
+
+function setDocumentUploadProgress(loaded, total, visible = true) {
+    if (!documentUploadProgress || !documentUploadProgressText) return;
+    documentUploadProgress.style.display = visible ? 'block' : 'none';
+    documentUploadProgressText.style.display = visible ? 'block' : 'none';
+    if (!visible) return;
+    const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+    documentUploadProgress.value = percent;
+    documentUploadProgressText.textContent = total > 0
+        ? `Uploading to secure storage: ${percent}%`
+        : 'Uploading to secure storage...';
+}
+
+function uploadBookToR2(uploadUrl, contentType, file) {
+    return new Promise((resolve, reject) => {
+        const request = new XMLHttpRequest();
+        request.open('PUT', uploadUrl);
+        request.setRequestHeader('Content-Type', contentType);
+        request.upload.addEventListener('progress', event => {
+            setDocumentUploadProgress(event.loaded, event.lengthComputable ? event.total : file.size);
+        });
+        request.addEventListener('load', () => {
+            if (request.status >= 200 && request.status < 300) {
+                resolve();
+            } else {
+                reject(new Error(`R2 upload failed (HTTP ${request.status} ${request.statusText}).`));
+            }
+        });
+        request.addEventListener('error', () => reject(new Error('Could not connect to R2 to upload the source file.')));
+        request.addEventListener('abort', () => reject(new Error('The R2 source file upload was cancelled.')));
+        setDocumentUploadProgress(0, file.size);
+        request.send(file);
+    });
+}
 
 function toggleCorpusInputFields() {
     const category = categorySelect.value;
@@ -1496,7 +1532,7 @@ categorySelect.addEventListener('change', toggleCorpusInputFields);
 documentImportInput?.addEventListener('change', () => {
     const file = documentImportInput.files?.[0];
     if (file && file.size > MAX_BOOK_UPLOAD_BYTES) {
-        alert('The selected document exceeds the 100 MB limit.');
+        alert('The selected document exceeds the 150 MiB limit.');
         documentImportInput.value = '';
     }
     toggleCorpusInputFields();
@@ -1913,7 +1949,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             return alert('Choose a valid work category.');
         }
         if (documentFile && documentFile.size > MAX_BOOK_UPLOAD_BYTES) {
-            return alert('The selected document exceeds the 100 MB limit.');
+            return alert('The selected document exceeds the 150 MiB limit.');
         }
         if (documentFile) {
             const extension = documentFile.name.split('.').pop()?.toLowerCase();
@@ -2024,15 +2060,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                             sourceFilePath,
                             size: documentFile.size
                         });
-                        const r2Response = await fetch(uploadDetails.uploadUrl, {
-                            method: 'PUT',
-                            headers: { 'Content-Type': uploadDetails.contentType },
-                            body: documentFile
-                        });
-                        if (!r2Response.ok) {
-                            throw new Error(`R2 upload failed (HTTP ${r2Response.status} ${r2Response.statusText}).`);
-                        }
+                        await uploadBookToR2(uploadDetails.uploadUrl, uploadDetails.contentType, documentFile);
                         console.log('[book-import] R2 direct upload finished', { sourceFilePath });
+                        setDocumentUploadProgress(documentFile.size, documentFile.size);
+                        if (documentUploadProgressText) {
+                            documentUploadProgressText.textContent = 'Upload complete. Finalizing import...';
+                        }
                     } else {
                         if (submitBtn) submitBtn.textContent = 'Uploading source file...';
                         const safeFileName = documentFile.name.replace(/[^\w.-]+/g, '_') || `source.${extension}`;
@@ -2103,6 +2136,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     clearTimeout(importTimeout);
                 }
                 await readBackendApiResponse(importResponse, 'Document import');
+                setDocumentUploadProgress(0, 0, false);
 
                 resourceModalForm.reset();
                 selectedComicFiles = [];
@@ -2241,6 +2275,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
         } catch (err) {
+            setDocumentUploadProgress(0, 0, false);
             console.error('Submission error:', err);
             alert(getWorkSaveErrorMessage(err));
             if (submitBtn) {

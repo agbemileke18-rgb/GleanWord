@@ -3,7 +3,7 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const { createClient } = require('@supabase/supabase-js');
-const { DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } = require('@aws-sdk/client-s3');
+const { DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } = require('@aws-sdk/client-s3');
 const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 const crypto = require('crypto');
 const https = require('https');
@@ -47,7 +47,7 @@ const supabaseAdmin = createClient(
 
 const MAX_SMALL_BOOK_UPLOAD_BYTES = 50 * 1024 * 1024;
 const R2_UPLOAD_THRESHOLD_BYTES = 45 * 1024 * 1024;
-const MAX_BOOK_UPLOAD_BYTES = 100 * 1024 * 1024;
+const MAX_BOOK_UPLOAD_BYTES = 150 * 1024 * 1024;
 const TEXT_DOCUMENT_CATEGORIES = ['novel', 'grammar', 'literature', 'poetry'];
 const SUPPORTED_DOCUMENT_CATEGORIES = [...TEXT_DOCUMENT_CATEGORIES, 'comic'];
 
@@ -79,12 +79,12 @@ async function readR2Object(objectKey) {
     }));
     if (!object.Body) throw new Error('The R2 source object has no content.');
     if (Number(object.ContentLength) > MAX_BOOK_UPLOAD_BYTES) {
-        throw Object.assign(new Error('The source file exceeds the 100 MB limit.'), { status: 413 });
+        throw Object.assign(new Error('The source file exceeds the 150 MiB limit.'), { status: 413 });
     }
     const bytes = await object.Body.transformToByteArray();
     const buffer = Buffer.from(bytes);
     if (buffer.length > MAX_BOOK_UPLOAD_BYTES) {
-        throw Object.assign(new Error('The source file exceeds the 100 MB limit.'), { status: 413 });
+        throw Object.assign(new Error('The source file exceeds the 150 MiB limit.'), { status: 413 });
     }
     return { buffer, contentType: object.ContentType || null };
 }
@@ -760,7 +760,7 @@ app.post('/api/author/presign-book-upload', async (req, res) => {
             return res.status(400).json({ error: 'A valid work ID is required.' });
         }
         if (!Number.isSafeInteger(fileSize) || fileSize <= R2_UPLOAD_THRESHOLD_BYTES || fileSize > MAX_BOOK_UPLOAD_BYTES) {
-            return res.status(400).json({ error: 'R2 uploads must be larger than 45 MB and no larger than 100 MB.' });
+            return res.status(400).json({ error: 'R2 uploads must be larger than 45 MB and no larger than 150 MiB.' });
         }
         const extension = String(fileType || '').toLowerCase();
         if (!['pdf', 'docx'].includes(extension) || typeof fileName !== 'string' || !fileName.trim()) {
@@ -1007,6 +1007,30 @@ app.post('/api/import-book', async (req, res) => {
             if (Number(sourceFileSize) <= R2_UPLOAD_THRESHOLD_BYTES) {
                 return res.status(400).json({ error: 'R2 is reserved for source files larger than 45 MB.' });
             }
+            if (!Number.isSafeInteger(sourceFileSize) || sourceFileSize > MAX_BOOK_UPLOAD_BYTES) {
+                return res.status(413).json({ error: 'The source file exceeds the 150 MiB limit.' });
+            }
+            importStep = 'R2 source file finalize check';
+            const { bucket, client } = getR2Config();
+            let uploadedObject;
+            try {
+                uploadedObject = await client.send(new HeadObjectCommand({
+                    Bucket: bucket,
+                    Key: sourceFilePath
+                }));
+            } catch (error) {
+                if (error.name === 'NotFound' || error.name === 'NoSuchKey' ||
+                    error.$metadata?.httpStatusCode === 404) {
+                    return res.status(400).json({ error: 'The R2 upload could not be found. Upload the source file before finalizing.' });
+                }
+                throw error;
+            }
+            const uploadedObjectSize = Number(uploadedObject.ContentLength);
+            if (!Number.isSafeInteger(uploadedObjectSize) ||
+                uploadedObjectSize !== sourceFileSize ||
+                uploadedObjectSize > MAX_BOOK_UPLOAD_BYTES) {
+                return res.status(400).json({ error: 'The R2 upload is missing, incomplete, or does not match the selected file size.' });
+            }
             importStep = 'R2 source file download';
             console.log(`[import:${requestId}] Stage started: ${importStep}`, { sourceFilePath });
             const sourceObject = await readR2Object(sourceFilePath);
@@ -1048,7 +1072,7 @@ app.post('/api/import-book', async (req, res) => {
             return res.status(413).json({ error: 'The source file exceeds the 50 MB limit.' });
         }
         if (buffer.length > MAX_BOOK_UPLOAD_BYTES) {
-            return res.status(413).json({ error: 'The source file exceeds the 100 MB limit.' });
+            return res.status(413).json({ error: 'The source file exceeds the 150 MiB limit.' });
         }
 
         if (fileType === 'pdf' && buffer.subarray(0, 5).toString() !== '%PDF-') {

@@ -562,8 +562,11 @@
           <input type="file" id="documentImportFileInput"
             accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             style="width: 100%; padding: 6px; border: 1px solid #ccc; border-radius: 4px; font-size: 0.85rem;" />
-          <small style="display: block; margin-top: 5px; opacity: 0.75;">Maximum file size: 100 MB. Files over 45 MB
+          <small style="display: block; margin-top: 5px; opacity: 0.75;">Maximum file size: 150 MiB. Files over 45 MB
             upload directly to private R2 storage. Comic imports require PDF.</small>
+          <progress id="document-upload-progress" max="100" value="0" aria-label="Book upload progress"
+            style="display: none; width: 100%; margin-top: 8px;"></progress>
+          <small id="document-upload-progress-text" role="status" style="display: none; margin-top: 4px;"></small>
         </div>
 
         <div id="text-content-container">
