@@ -846,7 +846,11 @@ async function openReaderForWork(work) {
                     canvas.style.cssText = 'display:block; width:auto; max-width:100%; height:auto; margin:0 auto 12px; background:#fff; pointer-events:none; position:relative; z-index:0;';
                     const pageStatus = document.createElement('p');
                     pageStatus.setAttribute('role', 'status');
-                    readerBody.append(toolbar, canvas, pageStatus);
+                    const retryButton = document.createElement('button');
+                    retryButton.type = 'button';
+                    retryButton.textContent = 'Retry page';
+                    retryButton.hidden = true;
+                    readerBody.append(toolbar, canvas, pageStatus, retryButton);
 
                     const sidePreviousButton = document.getElementById('page-left-btn');
                     const sideNextButton = document.getElementById('page-right-btn');
@@ -897,6 +901,21 @@ async function openReaderForWork(work) {
                     let disposed = false;
                     let prefetchJob = null;
                     const sessionUrlKey = `${R2_COMIC_URL_CACHE_PREFIX}${work.id}`;
+                    const pageRequestTimeoutMs = 45 * 1000;
+
+                    function waitForPageRequest(promise) {
+                        let timeoutId;
+                        return Promise.race([
+                            promise,
+                            new Promise((resolve, reject) => {
+                                timeoutId = setTimeout(() => {
+                                    const error = new Error('The comic page request timed out.');
+                                    error.code = 'R2_COMIC_PAGE_TIMEOUT';
+                                    reject(error);
+                                }, pageRequestTimeoutMs);
+                            })
+                        ]).finally(() => clearTimeout(timeoutId));
+                    }
 
                     function isExpiredSignedUrlError(error) {
                         return error?.status === 403 ||
@@ -952,10 +971,11 @@ async function openReaderForWork(work) {
                             rangeChunkSize: 524288
                         });
                         try {
-                            pdfDocument = await pdfLoadingTask.promise;
+                            pdfDocument = await waitForPageRequest(pdfLoadingTask.promise);
                         } catch (error) {
                             await pdfLoadingTask.destroy();
                             pdfLoadingTask = null;
+                            pdfDocument = null;
                             if (retryExpiredUrl && isExpiredSignedUrlError(error)) {
                                 return loadComicPdf(true, false);
                             }
@@ -1024,7 +1044,7 @@ async function openReaderForWork(work) {
                     }
 
                     async function renderPageToCanvas(pageNumber, targetCanvas, job = null) {
-                        const page = await pdfDocument.getPage(pageNumber);
+                        const page = await waitForPageRequest(pdfDocument.getPage(pageNumber));
                         let currentRenderTask;
                         try {
                             if (job?.cancelled) return null;
@@ -1039,7 +1059,19 @@ async function openReaderForWork(work) {
                             });
                             if (job) job.renderTask = currentRenderTask;
                             else renderTask = currentRenderTask;
-                            await currentRenderTask.promise;
+                            try {
+                                await waitForPageRequest(currentRenderTask.promise);
+                            } catch (error) {
+                                if (error?.code === 'R2_COMIC_PAGE_TIMEOUT') {
+                                    currentRenderTask.cancel();
+                                    try {
+                                        await currentRenderTask.promise;
+                                    } catch (cancelError) {
+                                        if (cancelError?.name !== 'RenderingCancelledException') throw cancelError;
+                                    }
+                                }
+                                throw error;
+                            }
                             const blob = await canvasToR2ComicPageBlob(targetCanvas);
                             return { blob, cssWidth, cssHeight };
                         } finally {
@@ -1172,9 +1204,42 @@ async function openReaderForWork(work) {
                         }
                     }
 
+                    async function showPageLoadFailure(error) {
+                        console.error('Could not render R2 comic PDF page:', error);
+                        pageStatus.textContent = 'Failed to load page. Tap to retry.';
+                        retryButton.hidden = false;
+                        try {
+                            await cancelPrefetch();
+                            await cleanupActivePage();
+                            await destroyComicPdf();
+                        } catch (cleanupError) {
+                            console.warn('Could not clean up the failed comic page request:', cleanupError);
+                        }
+                        updatePageNavigation();
+                    }
+
+                    async function retryCurrentComicPage() {
+                        if (navigating || disposed) return;
+                        navigating = true;
+                        retryButton.hidden = true;
+                        pageStatus.textContent = `Loading page ${activePageNumber}...`;
+                        updatePageNavigation();
+                        try {
+                            if (!pdfDocument) await loadComicPdf();
+                            if (activePageNumber > pdfDocument.numPages) activePageNumber = 1;
+                            await renderComicPage(activePageNumber);
+                        } catch (error) {
+                            await showPageLoadFailure(error);
+                        } finally {
+                            navigating = false;
+                            updatePageNavigation();
+                        }
+                    }
+
                     activeR2ComicPdfCleanup = cleanupComicPdfReader;
 
                     async function renderComicPage(pageNumber, retryExpiredUrl = true) {
+                        retryButton.hidden = true;
                         if (prefetchJob?.pageNumber === pageNumber) {
                             await prefetchJob.promise;
                         } else {
@@ -1234,8 +1299,7 @@ async function openReaderForWork(work) {
                         try {
                             await renderComicPage(pageNumber);
                         } catch (error) {
-                            console.error('Could not render R2 comic PDF page:', error);
-                            pageStatus.textContent = `Could not load page ${activePageNumber} of ${pdfDocument?.numPages || '?'}: ${error.message || 'unknown error'}`;
+                            await showPageLoadFailure(error);
                         } finally {
                             navigating = false;
                             updatePageNavigation();
@@ -1247,6 +1311,9 @@ async function openReaderForWork(work) {
                     });
                     nextButton.addEventListener('click', () => {
                         void navigateComicPage(1);
+                    });
+                    retryButton.addEventListener('click', () => {
+                        void retryCurrentComicPage();
                     });
                     activeR2ComicPdfNavigate = navigateComicPage;
                     updatePageNavigation();
@@ -1260,17 +1327,21 @@ async function openReaderForWork(work) {
 
                     const pdfjs = await import(`${backendOrigin}/pdfjs/pdf.mjs`);
                     pdfjs.GlobalWorkerOptions.workerSrc = `${backendOrigin}/pdfjs/pdf.worker.mjs`;
-                    await loadComicPdf();
-                    if (activePageNumber > pdfDocument.numPages) {
-                        activePageNumber = 1;
-                        try {
-                            localStorage.setItem(lastPageKey, '1');
-                        } catch (error) {
-                            console.warn('Could not reset the last-read comic page:', error);
+                    try {
+                        await loadComicPdf();
+                        if (activePageNumber > pdfDocument.numPages) {
+                            activePageNumber = 1;
+                            try {
+                                localStorage.setItem(lastPageKey, '1');
+                            } catch (error) {
+                                console.warn('Could not reset the last-read comic page:', error);
+                            }
                         }
+                        updatePageNavigation();
+                        await renderComicPage(activePageNumber);
+                    } catch (error) {
+                        await showPageLoadFailure(error);
                     }
-                    updatePageNavigation();
-                    await renderComicPage(activePageNumber);
                     return;
                 } catch (error) {
                     console.error('Could not open R2 comic PDF:', error);
@@ -2061,10 +2132,59 @@ const textContentContainer = document.getElementById('text-content-container');
 const comicUploadBox = document.getElementById('comicUploadContainer');
 const textContentInput = document.getElementById('modal-corpus-content');
 const documentImportInput = document.getElementById('documentImportFileInput');
+const largeUploadWarning = document.getElementById('large-upload-warning');
 const LARGE_BOOK_UPLOAD_THRESHOLD_BYTES = 45 * 1024 * 1024;
 const MAX_BOOK_UPLOAD_BYTES = 150 * 1024 * 1024;
 const documentUploadProgress = document.getElementById('document-upload-progress');
 const documentUploadProgressText = document.getElementById('document-upload-progress-text');
+const largeUploadConfirmationModal = document.getElementById('large-upload-confirmation-modal');
+const largeUploadCancelButton = document.getElementById('large-upload-cancel-btn');
+const largeUploadConfirmButton = document.getElementById('large-upload-confirm-btn');
+let resolveLargeUploadConfirmation = null;
+let largeUploadConfirmationPromise = null;
+
+function finishLargeUploadConfirmation(confirmed) {
+    if (!resolveLargeUploadConfirmation) return;
+    const resolve = resolveLargeUploadConfirmation;
+    resolveLargeUploadConfirmation = null;
+    largeUploadConfirmationPromise = null;
+    if (largeUploadConfirmationModal) {
+        largeUploadConfirmationModal.style.display = 'none';
+        largeUploadConfirmationModal.setAttribute('aria-hidden', 'true');
+    }
+    resolve(confirmed);
+}
+
+function confirmLargeUpload() {
+    if (largeUploadConfirmationPromise) return largeUploadConfirmationPromise;
+    if (!largeUploadConfirmationModal || !largeUploadCancelButton || !largeUploadConfirmButton) {
+        return Promise.resolve(false);
+    }
+    largeUploadConfirmationModal.removeAttribute('aria-hidden');
+    largeUploadConfirmationModal.style.display = 'flex';
+    largeUploadConfirmationPromise = new Promise(resolve => {
+        resolveLargeUploadConfirmation = resolve;
+    });
+    largeUploadConfirmButton.focus();
+    return largeUploadConfirmationPromise;
+}
+
+largeUploadCancelButton?.addEventListener('click', () => finishLargeUploadConfirmation(false));
+largeUploadConfirmButton?.addEventListener('click', () => finishLargeUploadConfirmation(true));
+largeUploadConfirmationModal?.addEventListener('click', event => {
+    if (event.target === largeUploadConfirmationModal) finishLargeUploadConfirmation(false);
+});
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && largeUploadConfirmationPromise) {
+        finishLargeUploadConfirmation(false);
+    }
+});
+
+function updateLargeUploadWarning() {
+    if (!largeUploadWarning) return;
+    const file = documentImportInput?.files?.[0];
+    largeUploadWarning.hidden = !file || file.size <= LARGE_BOOK_UPLOAD_THRESHOLD_BYTES;
+}
 
 function setDocumentUploadProgress(loaded, total, visible = true) {
     if (!documentUploadProgress || !documentUploadProgressText) return;
@@ -2131,6 +2251,7 @@ documentImportInput?.addEventListener('change', () => {
         alert('The selected document exceeds the 150 MiB limit.');
         documentImportInput.value = '';
     }
+    updateLargeUploadWarning();
     toggleCorpusInputFields();
 });
 toggleCorpusInputFields();
@@ -2568,6 +2689,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (!['pdf', 'docx'].includes(extension) || (isComic && extension !== 'pdf')) {
                 return alert('Choose a PDF or DOCX file for text works. Comic imports require a PDF.');
             }
+        }
+
+        if (documentFile && documentFile.size > LARGE_BOOK_UPLOAD_THRESHOLD_BYTES) {
+            const confirmed = await confirmLargeUpload();
+            if (!confirmed) return;
         }
 
         if (isComic && !documentFile && (!selectedComicFiles || selectedComicFiles.length === 0)) {

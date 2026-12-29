@@ -562,7 +562,17 @@
           <input type="file" id="documentImportFileInput"
             accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             style="width: 100%; padding: 6px; border: 1px solid #ccc; border-radius: 4px; font-size: 0.85rem;" />
-          <small style="display: block; margin-top: 5px; opacity: 0.75;">Maximum file size: 150 MiB. Files over 45 MB
+          <div id="large-upload-warning" role="alert" hidden
+            style="margin-top: 8px; padding: 12px; border: 2px solid #b45309; border-radius: 6px; background: #fffbeb; color: #78350f; line-height: 1.45;">
+            <strong>Large-file storage warning:</strong> This file is over 45 MiB and will be stored in Cloudflare R2
+            large-file storage. It can upload, but readers may face much longer loading times and heavy mobile data use,
+            especially if they leave and return to the book.
+            <p style="margin: 8px 0 0;">To reduce reader impact, compress the PDF to 45 MiB or below, split it into two
+              or more parts (each 45 MiB or below), or, for comics, use Comic Pages (image upload) for much faster
+              loading and far lower data use. Continuing means accepting that readers may experience slow loads and
+              high data consumption.</p>
+          </div>
+          <small style="display: block; margin-top: 5px; opacity: 0.75;">Maximum file size: 150 MiB. Files over 45 MiB
             upload directly to private R2 storage. Comic imports require PDF.</small>
           <progress id="document-upload-progress" max="100" value="0" aria-label="Book upload progress"
             style="display: none; width: 100%; margin-top: 8px;"></progress>
@@ -620,6 +630,27 @@
           style="padding: 10px; background: #4f46e5; color: white; border: none; border-radius: 4px; font-weight: 600; cursor: pointer; margin-top: 8px;">Save
           to Corpus</button>
       </form>
+    </div>
+  </div>
+
+  <div id="large-upload-confirmation-modal" role="dialog" aria-modal="true"
+    aria-labelledby="large-upload-confirmation-title" aria-describedby="large-upload-confirmation-copy"
+    style="display: none; position: fixed; inset: 0; z-index: 11000; padding: 20px; background: rgba(0,0,0,0.82); align-items: center; justify-content: center;">
+    <div style="width: 100%; max-width: 560px; padding: 22px; border: 2px solid #b45309; border-radius: 10px; background: #fffbeb; color: #451a03; line-height: 1.5;">
+      <h2 id="large-upload-confirmation-title" style="margin: 0 0 10px;">Confirm large-file upload</h2>
+      <div id="large-upload-confirmation-copy">
+        <p>This file is over 45 MiB and will be stored in Cloudflare R2 large-file storage. Readers may face much longer
+          loading times and heavy mobile data use, especially if they leave and return to the book.</p>
+        <p>To reduce reader impact, compress the PDF to 45 MiB or below, split it into two or more parts (each 45 MiB or
+          below), or use Comic Pages (image upload) for comics for much faster loading and far lower data use.</p>
+        <p><strong>Uploading anyway means accepting that readers may experience slow loads and high data consumption.</strong></p>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 18px;">
+        <button id="large-upload-cancel-btn" type="button"
+          style="padding: 10px 14px; border: 1px solid #92400e; border-radius: 5px; background: #fff; color: #451a03; font-weight: 600; cursor: pointer;">Cancel &amp; Optimize File</button>
+        <button id="large-upload-confirm-btn" type="button"
+          style="padding: 10px 14px; border: 0; border-radius: 5px; background: #92400e; color: #fff; font-weight: 600; cursor: pointer;">I Understand, Upload Anyway</button>
+      </div>
     </div>
   </div>
 
@@ -906,7 +937,7 @@
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://js.paystack.co/v1/inline.js"></script>
-  <script type="module" src="./novel.js?v=75"></script>
+  <script type="module" src="./novel.js?v=76"></script>
 </body>
 
 </html>
