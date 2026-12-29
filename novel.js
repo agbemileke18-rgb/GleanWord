@@ -16,6 +16,7 @@ const isLocalDevelopment = ['localhost', '127.0.0.1'].includes(window.location.h
 const BACKEND_API_BASE_URL = isLocalDevelopment
     ? 'http://localhost:3000/api'
     : 'https://gleanword.onrender.com/api';
+let activeR2ComicPdfCleanup = null;
 
 async function readBackendApiResponse(response, requestLabel) {
     const contentType = response.headers.get('content-type') || '';
@@ -650,6 +651,10 @@ document.getElementById('download-original-book-btn')?.addEventListener('click',
 });
 
 async function openReaderForWork(work) {
+    if (activeR2ComicPdfCleanup) {
+        await activeR2ComicPdfCleanup();
+        activeR2ComicPdfCleanup = null;
+    }
     window.currentwork = work;
     const downloadOriginalButton = document.getElementById('download-original-book-btn');
     if (downloadOriginalButton) downloadOriginalButton.hidden = !work.source_file_path;
@@ -701,7 +706,206 @@ async function openReaderForWork(work) {
             .eq('book_id', work.id)
             .order('page_number', { ascending: true });
 
-        if (pagesError || !pages || pages.length === 0) {
+        if (pagesError || !pages?.length) {
+            if (!pagesError && work.source_file_provider === 'r2' && work.source_file_type === 'pdf') {
+                try {
+                    const backendOrigin = BACKEND_API_BASE_URL.replace(/\/api\/?$/, '');
+                    const pdfjs = await import(`${backendOrigin}/pdfjs/pdf.mjs`);
+                    pdfjs.GlobalWorkerOptions.workerSrc = `${backendOrigin}/pdfjs/pdf.worker.mjs`;
+
+                    readerBody.innerHTML = '';
+                    readerBody.style.overflowY = 'auto';
+                    readerBody.style.maxHeight = '85vh';
+                    readerBody.style.textAlign = 'center';
+
+                    const toolbar = document.createElement('div');
+                    toolbar.style.cssText = 'display:flex; align-items:center; justify-content:center; gap:12px; position:sticky; top:0; z-index:1; padding:8px; background:var(--card-bg, #1e1e1e);';
+                    const previousButton = document.createElement('button');
+                    previousButton.type = 'button';
+                    previousButton.textContent = 'Previous';
+                    const pageIndicator = document.createElement('span');
+                    pageIndicator.setAttribute('aria-live', 'polite');
+                    const nextButton = document.createElement('button');
+                    nextButton.type = 'button';
+                    nextButton.textContent = 'Next';
+                    toolbar.append(previousButton, pageIndicator, nextButton);
+                    const canvas = document.createElement('canvas');
+                    canvas.setAttribute('aria-label', `${work.title} comic page`);
+                    canvas.style.cssText = 'display:block; width:auto; max-width:100%; height:auto; margin:0 auto 12px; background:#fff;';
+                    const pageStatus = document.createElement('p');
+                    pageStatus.setAttribute('role', 'status');
+                    readerBody.append(toolbar, canvas, pageStatus);
+
+                    let pdfDocument;
+                    let pdfLoadingTask;
+                    let activePage;
+                    let renderTask;
+                    let activePageNumber = 1;
+                    let navigating = false;
+
+                    async function getSignedComicPdfUrl() {
+                        const { data: { session } } = await activeSupabase.auth.getSession();
+                        if (!session?.access_token) {
+                            throw new Error('Sign in to view this comic PDF.');
+                        }
+                        const response = await fetch(
+                            `${BACKEND_API_BASE_URL}/works/${encodeURIComponent(work.id)}/comic-pdf-view`,
+                            { headers: { Authorization: `Bearer ${session.access_token}` } }
+                        );
+                        const { viewUrl } = await readBackendApiResponse(response, 'Prepare comic PDF');
+                        return viewUrl;
+                    }
+
+                    async function openComicPdf(viewUrl, retryExpiredUrl = true) {
+                        pdfLoadingTask = pdfjs.getDocument({
+                            url: viewUrl,
+                            disableAutoFetch: true,
+                            disableStream: false,
+                            rangeChunkSize: 1024 * 1024
+                        });
+                        try {
+                            pdfDocument = await pdfLoadingTask.promise;
+                        } catch (error) {
+                            await pdfLoadingTask.destroy();
+                            pdfLoadingTask = null;
+                            if (retryExpiredUrl && isExpiredSignedUrlError(error)) {
+                                return openComicPdf(await getSignedComicPdfUrl(), false);
+                            }
+                            throw error;
+                        }
+                    }
+
+                    async function cleanupActivePage() {
+                        if (renderTask) {
+                            const task = renderTask;
+                            renderTask = null;
+                            task.cancel();
+                            try {
+                                await task.promise;
+                            } catch (error) {
+                                if (error?.name !== 'RenderingCancelledException') throw error;
+                            }
+                        }
+                        if (activePage) {
+                            activePage.cleanup();
+                            activePage = null;
+                        }
+                        canvas.width = 0;
+                        canvas.height = 0;
+                    }
+
+                    async function destroyComicPdf() {
+                        if (pdfLoadingTask) {
+                            await pdfLoadingTask.destroy();
+                            pdfLoadingTask = null;
+                        } else if (pdfDocument) {
+                            await pdfDocument.destroy();
+                        }
+                        pdfDocument = null;
+                    }
+
+                    async function cleanupComicPdfReader() {
+                        try {
+                            await cleanupActivePage();
+                        } finally {
+                            await destroyComicPdf();
+                        }
+                    }
+
+                    activeR2ComicPdfCleanup = cleanupComicPdfReader;
+
+                    function isExpiredSignedUrlError(error) {
+                        return error?.status === 403 ||
+                            error?.response?.status === 403 ||
+                            /\b403\b/.test(String(error?.message || ''));
+                    }
+
+                    async function renderComicPage(pageNumber, retryExpiredUrl = true) {
+                        activePageNumber = pageNumber;
+                        pageIndicator.textContent = `Page ${pageNumber} of ${pdfDocument.numPages}`;
+                        pageStatus.textContent = `Loading page ${pageNumber}...`;
+                        previousButton.disabled = navigating || pageNumber <= 1;
+                        nextButton.disabled = navigating || pageNumber >= pdfDocument.numPages;
+
+                        try {
+                            await cleanupActivePage();
+                            const page = await pdfDocument.getPage(pageNumber);
+                            activePage = page;
+                            const baseViewport = page.getViewport({ scale: 1 });
+                            const maxWidth = Math.max(280, (readerBody.clientWidth || 800) - 24);
+                            const viewport = page.getViewport({
+                                scale: Math.min(maxWidth / baseViewport.width, 1.5)
+                            });
+                            const outputScale = Math.min(window.devicePixelRatio || 1, 1.5);
+                            const context = canvas.getContext('2d', { alpha: false });
+                            canvas.width = Math.floor(viewport.width * outputScale);
+                            canvas.height = Math.floor(viewport.height * outputScale);
+                            canvas.style.width = `${Math.floor(viewport.width)}px`;
+                            canvas.style.height = `${Math.floor(viewport.height)}px`;
+
+                            const currentRenderTask = page.render({
+                                canvasContext: context,
+                                viewport,
+                                transform: outputScale === 1
+                                    ? null
+                                    : [outputScale, 0, 0, outputScale, 0, 0]
+                            });
+                            renderTask = currentRenderTask;
+                            await currentRenderTask.promise;
+                            if (renderTask === currentRenderTask) renderTask = null;
+                            pageStatus.textContent = `Page ${pageNumber} of ${pdfDocument.numPages}`;
+                        } catch (error) {
+                            if (error?.name === 'RenderingCancelledException') return;
+                            if (retryExpiredUrl && isExpiredSignedUrlError(error)) {
+                                pageStatus.textContent = 'Refreshing the secure PDF link...';
+                                await cleanupActivePage();
+                                await destroyComicPdf();
+                                await openComicPdf(await getSignedComicPdfUrl(), false);
+                                return renderComicPage(pageNumber, false);
+                            }
+                            throw error;
+                        } finally {
+                            previousButton.disabled = navigating || activePageNumber <= 1;
+                            nextButton.disabled = navigating ||
+                                !pdfDocument || activePageNumber >= pdfDocument.numPages;
+                        }
+                    }
+
+                    async function navigateComicPage(pageNumber) {
+                        if (navigating || pageNumber < 1 ||
+                            pageNumber > pdfDocument.numPages || pageNumber === activePageNumber) return;
+                        navigating = true;
+                        previousButton.disabled = true;
+                        nextButton.disabled = true;
+                        try {
+                            await renderComicPage(pageNumber);
+                        } catch (error) {
+                            console.error('Could not render R2 comic PDF page:', error);
+                            pageStatus.textContent = error.message || 'Could not render this comic page.';
+                        } finally {
+                            navigating = false;
+                            previousButton.disabled = activePageNumber <= 1;
+                            nextButton.disabled = !pdfDocument || activePageNumber >= pdfDocument.numPages;
+                        }
+                    }
+
+                    previousButton.addEventListener('click', () => {
+                        void navigateComicPage(activePageNumber - 1);
+                    });
+                    nextButton.addEventListener('click', () => {
+                        void navigateComicPage(activePageNumber + 1);
+                    });
+
+                    pageStatus.textContent = 'Opening secure comic PDF...';
+                    await openComicPdf(await getSignedComicPdfUrl());
+                    await renderComicPage(1);
+                    return;
+                } catch (error) {
+                    console.error('Could not open R2 comic PDF:', error);
+                    readerBody.innerHTML = `<p>${escapeHtml(error.message || 'Could not open this comic PDF.')}</p>`;
+                    return;
+                }
+            }
             return alert('No comic pages found for this work.');
         }
 
@@ -1240,6 +1444,13 @@ categoryBtns.forEach((btn) => {
 });
 
 function showCatalog() {
+    if (activeR2ComicPdfCleanup) {
+        const cleanup = activeR2ComicPdfCleanup;
+        activeR2ComicPdfCleanup = null;
+        void cleanup().catch(error => {
+            console.error('Could not release the R2 comic PDF reader:', error);
+        });
+    }
     readerView.classList.add('hidden');
     catalogView.classList.remove('hidden');
     document.querySelector('header')?.classList.remove('hidden');
@@ -2126,16 +2337,16 @@ document.addEventListener('DOMContentLoaded', async () => {
                     });
                 } catch (error) {
                     if (importController.signal.aborted) {
-                        throw new Error('Comic/document extraction timed out. Check that the backend is still running, then retry from your author dashboard.');
+                        throw new Error(`Network request to ${BACKEND_API_BASE_URL}/import-book timed out. Check the production backend logs, then retry.`);
                     }
                     if (error instanceof TypeError) {
-                        throw new Error(`Could not connect to the import backend at ${BACKEND_API_BASE_URL}. Make sure node server.js is running on port 3000.`);
+                        throw new Error(`Network request to ${BACKEND_API_BASE_URL}/import-book failed: ${error.message || 'the browser could not reach the server.'}`);
                     }
                     throw error;
                 } finally {
                     clearTimeout(importTimeout);
                 }
-                await readBackendApiResponse(importResponse, 'Document import');
+                const importResult = await readBackendApiResponse(importResponse, 'Document import');
                 setDocumentUploadProgress(0, 0, false);
 
                 resourceModalForm.reset();
@@ -2155,7 +2366,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                     throw new Error('The imported book editor is unavailable. Reopen this work from your author dashboard.');
                 }
                 await window.openAuthorDashboard(importedWork);
-                alert(`Import complete. Review and edit the ${category === 'comic' ? 'comic pages' : 'chapters'} before publishing.`);
+                alert(importResult.readerMode === 'source-pdf'
+                    ? 'Import complete. The comic PDF is ready for browser-based reading. Review the work details and submit it for approval.'
+                    : `Import complete. Review and edit the ${category === 'comic' ? 'comic pages' : 'chapters'} before publishing.`);
                 return;
             }
 

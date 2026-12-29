@@ -39,6 +39,7 @@ app.use(cors({
     allowedHeaders: ['Content-Type', 'Authorization']
 }));
 app.use(express.json());
+app.use('/pdfjs', express.static(path.join(__dirname, 'node_modules', 'pdfjs-dist', 'build')));
 
 const supabaseAdmin = createClient(
     process.env.SUPABASE_URL,
@@ -69,6 +70,24 @@ function getR2Config() {
             }
         })
     };
+}
+
+async function headR2Object(objectKey) {
+    const { bucket, client } = getR2Config();
+    try {
+        return await client.send(new HeadObjectCommand({
+            Bucket: bucket,
+            Key: objectKey
+        }));
+    } catch (error) {
+        if (error.name === 'NotFound' || error.name === 'NoSuchKey' ||
+            error.$metadata?.httpStatusCode === 404) {
+            throw Object.assign(new Error('The R2 upload could not be found. Upload the source file before finalizing.'), {
+                status: 400
+            });
+        }
+        throw error;
+    }
 }
 
 async function readR2Object(objectKey) {
@@ -890,6 +909,82 @@ app.get('/api/works/:workId/source-download', async (req, res) => {
     }
 });
 
+app.get('/api/works/:workId/comic-pdf-view', async (req, res) => {
+    try {
+        const authorization = req.headers.authorization || '';
+        const accessToken = authorization.match(/^Bearer\s+(.+)$/i)?.[1];
+        if (!accessToken) return res.status(401).json({ error: 'Sign in to view this comic.' });
+
+        const { data: { user }, error: authError } = await supabaseAdmin.auth.getUser(accessToken);
+        if (authError || !user) return res.status(401).json({ error: 'Your session has expired. Please sign in again.' });
+
+        const { workId } = req.params;
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(workId)) {
+            return res.status(400).json({ error: 'A valid work ID is required.' });
+        }
+        const { data: work, error: workError } = await supabaseAdmin
+            .from('works')
+            .select('id, author_id, title, access_type, category, source_file_path, source_file_type, source_file_provider')
+            .eq('id', workId)
+            .maybeSingle();
+        if (workError) throw workError;
+        if (!work || work.category !== 'comic' ||
+            work.source_file_provider !== 'r2' || work.source_file_type !== 'pdf' ||
+            !work.source_file_path) {
+            return res.status(404).json({ error: 'The R2 comic PDF is unavailable.' });
+        }
+
+        let hasAccess = work.author_id === user.id;
+        if (!hasAccess && work.access_type === 'purchase') {
+            const { data: purchase, error: purchaseError } = await supabaseAdmin
+                .from('user_purchases')
+                .select('corpus_id')
+                .eq('corpus_id', work.id)
+                .eq('user_id', user.id)
+                .maybeSingle();
+            if (purchaseError) throw purchaseError;
+            hasAccess = Boolean(purchase);
+        } else if (!hasAccess && work.access_type === 'subscription') {
+            const { data: profile, error: profileError } = await supabaseAdmin
+                .from('profiles')
+                .select('is_subscribed')
+                .eq('id', user.id)
+                .maybeSingle();
+            if (profileError) throw profileError;
+            hasAccess = profile?.is_subscribed === true;
+        } else if (!hasAccess && work.access_type !== 'purchase' && work.access_type !== 'subscription') {
+            hasAccess = true;
+        }
+        if (!hasAccess) return res.status(403).json({ error: 'You do not have access to this comic.' });
+        if (!work.source_file_path.startsWith(`${work.author_id}/${work.id}/`)) {
+            throw new Error('The saved R2 source key is outside this author’s work folder.');
+        }
+
+        const object = await headR2Object(work.source_file_path);
+        const objectSize = Number(object.ContentLength);
+        if (objectSize > MAX_BOOK_UPLOAD_BYTES) {
+            return res.status(413).json({ error: 'The source file exceeds the 150 MiB limit.' });
+        }
+        if (!Number.isSafeInteger(objectSize) || objectSize <= R2_UPLOAD_THRESHOLD_BYTES) {
+            return res.status(400).json({ error: 'The R2 comic PDF must be larger than 45 MiB.' });
+        }
+
+        const { bucket, client } = getR2Config();
+        const fileName = `${String(work.title || 'comic').replace(/[^\w.-]+/g, '_')}.pdf`;
+        const viewUrl = await getSignedUrl(client, new GetObjectCommand({
+            Bucket: bucket,
+            Key: work.source_file_path,
+            ResponseContentDisposition: `inline; filename="${fileName}"`,
+            ResponseContentType: 'application/pdf'
+        }), { expiresIn: 20 * 60 });
+        res.set('Cache-Control', 'no-store');
+        return res.json({ viewUrl, expiresIn: 20 * 60 });
+    } catch (error) {
+        console.error('Could not create authorized R2 comic view URL:', error?.stack || error);
+        return res.status(error.status || 500).json({ error: error.message || 'Could not prepare the comic PDF.' });
+    }
+});
+
 app.post('/api/import-book', async (req, res) => {
     const requestId = crypto.randomUUID();
     let uploadedPagePaths = [];
@@ -998,12 +1093,8 @@ app.post('/api/import-book', async (req, res) => {
             return res.status(409).json({ error: 'This work already has content. Import requires an empty work.' });
         }
 
-        let buffer;
-        let sourceContentType;
+        let r2HeadObject;
         if (fileProvider === 'r2') {
-            if (!sourceFilePath.startsWith(expectedPathPrefix)) {
-                return res.status(400).json({ error: 'The R2 source file key is invalid.' });
-            }
             if (Number(sourceFileSize) <= R2_UPLOAD_THRESHOLD_BYTES) {
                 return res.status(400).json({ error: 'R2 is reserved for source files larger than 45 MB.' });
             }
@@ -1011,31 +1102,55 @@ app.post('/api/import-book', async (req, res) => {
                 return res.status(413).json({ error: 'The source file exceeds the 150 MiB limit.' });
             }
             importStep = 'R2 source file finalize check';
-            const { bucket, client } = getR2Config();
-            let uploadedObject;
-            try {
-                uploadedObject = await client.send(new HeadObjectCommand({
-                    Bucket: bucket,
-                    Key: sourceFilePath
-                }));
-            } catch (error) {
-                if (error.name === 'NotFound' || error.name === 'NoSuchKey' ||
-                    error.$metadata?.httpStatusCode === 404) {
-                    return res.status(400).json({ error: 'The R2 upload could not be found. Upload the source file before finalizing.' });
-                }
-                throw error;
+            r2HeadObject = await headR2Object(sourceFilePath);
+            const uploadedObjectSize = Number(r2HeadObject.ContentLength);
+            if (uploadedObjectSize > MAX_BOOK_UPLOAD_BYTES) {
+                return res.status(413).json({ error: 'The source file exceeds the 150 MiB limit.' });
             }
-            const uploadedObjectSize = Number(uploadedObject.ContentLength);
             if (!Number.isSafeInteger(uploadedObjectSize) ||
                 uploadedObjectSize !== sourceFileSize ||
-                uploadedObjectSize > MAX_BOOK_UPLOAD_BYTES) {
+                uploadedObjectSize <= R2_UPLOAD_THRESHOLD_BYTES) {
                 return res.status(400).json({ error: 'The R2 upload is missing, incomplete, or does not match the selected file size.' });
             }
+
+            if (work.category === 'comic') {
+                importStep = 'source metadata update';
+                const { error: sourceUpdateError } = await runImportSupabaseOperation(
+                    requestId,
+                    'works source metadata update',
+                    () => supabaseAdmin
+                        .from('works')
+                        .update({
+                            source_file_path: sourceFilePath,
+                            source_file_type: fileType,
+                            source_file_provider: 'r2'
+                        })
+                        .eq('id', work.id)
+                        .eq('author_id', user.id)
+                );
+                if (sourceUpdateError) {
+                    console.error('Could not save uploaded source file metadata:', sourceUpdateError);
+                    return res.status(500).json({ error: 'Could not save the source file details.' });
+                }
+                console.log(`[import:${requestId}] Large R2 comic PDF finalized without server-side rendering`, {
+                    sourceFilePath,
+                    bytes: uploadedObjectSize
+                });
+                return res.status(200).json({ success: true, readerMode: 'source-pdf' });
+            }
+        }
+
+        let buffer;
+        let sourceContentType;
+        if (fileProvider === 'r2') {
             importStep = 'R2 source file download';
             console.log(`[import:${requestId}] Stage started: ${importStep}`, { sourceFilePath });
             const sourceObject = await readR2Object(sourceFilePath);
             buffer = sourceObject.buffer;
             sourceContentType = sourceObject.contentType;
+            if (buffer.length !== Number(r2HeadObject.ContentLength)) {
+                return res.status(400).json({ error: 'The R2 source file changed while it was being finalized. Please retry the import.' });
+            }
             if (buffer.length <= R2_UPLOAD_THRESHOLD_BYTES) {
                 return res.status(400).json({ error: 'The R2 source file must be larger than 45 MB.' });
             }
