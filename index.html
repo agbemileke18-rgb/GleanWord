@@ -371,6 +371,40 @@
     </div>
   </div>
 
+  <style>
+    @keyframes checkout-transition-spin {
+      to { transform: rotate(360deg); }
+    }
+
+    #checkout-transition-overlay[hidden] {
+      display: none !important;
+    }
+
+    #checkout-transition-spinner {
+      animation: checkout-transition-spin 0.9s linear infinite;
+    }
+
+    #checkout-transition-long-wait {
+      opacity: 0;
+      transition: opacity 400ms ease-in;
+    }
+
+    #checkout-transition-long-wait.visible {
+      opacity: 1;
+    }
+  </style>
+  <div id="checkout-transition-overlay" role="status" aria-live="polite" aria-busy="true" hidden
+    style="position: fixed; inset: 0; z-index: 200000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 24px; background: rgba(8, 12, 24, 0.88); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); color: #fff; text-align: center; pointer-events: all; touch-action: none;">
+    <div id="checkout-transition-spinner" aria-hidden="true"
+      style="width: 48px; height: 48px; box-sizing: border-box; border: 5px solid rgba(255,255,255,0.25); border-top-color: #60a5fa; border-radius: 50%;"></div>
+    <div id="checkout-transition-message" style="max-width: 520px; font-size: 1.15rem; font-weight: 600;">
+      Preparing secure Paystack checkout...
+    </div>
+    <div id="checkout-transition-long-wait" style="max-width: 520px; color: #cbd5e1; font-size: 0.95rem;">
+      Connecting to Paystack — this can take a few seconds on mobile networks. Thanks for waiting.
+    </div>
+  </div>
+
   <div id="bank-onboarding-modal" class="modal-overlay"
     style="display: none; position: fixed; inset: 0; width: 100%; height: 100vh; height: 100dvh; box-sizing: border-box; padding: 16px; padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); background: rgba(0, 0, 0, 0.7); z-index: 1000; justify-content: center; align-items: center; overflow-y: auto; overscroll-behavior: contain;">
     <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="bank-onboarding-title"
@@ -959,7 +993,7 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script type="module" src="./novel.js?v=77"></script>
+  <script type="module" src="./novel.js?v=78"></script>
 </body>
 
 </html>

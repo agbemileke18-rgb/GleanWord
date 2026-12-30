@@ -42,6 +42,7 @@ app.use(cors({
 }));
 app.use(express.json());
 app.use('/pdfjs', express.static(path.join(__dirname, 'node_modules', 'pdfjs-dist', 'build')));
+app.get('/health', (_req, res) => res.status(200).json({ status: 'ok' }));
 
 const supabaseAdmin = createClient(
     process.env.SUPABASE_URL,
@@ -173,12 +174,24 @@ app.post('/api/payments/initialize', requireVerifiedCheckoutUser, rateLimitCheck
                 !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(workId)) {
                 return res.status(400).json({ error: 'A valid book ID is required.' });
             }
-            const { data: work, error: workError } = await supabaseAdmin
-                .from('works')
-                .select('id, title, price, author_id, access_type, status')
-                .eq('id', workId)
-                .maybeSingle();
+            const [workResult, purchaseResult] = await Promise.all([
+                supabaseAdmin
+                    .from('works')
+                    .select('id, title, price, author_id, access_type, status')
+                    .eq('id', workId)
+                    .maybeSingle(),
+                supabaseAdmin
+                    .from('user_purchases')
+                    .select('id')
+                    .eq('user_id', user.id)
+                    .eq('corpus_id', workId)
+                    .limit(1)
+                    .maybeSingle()
+            ]);
+            const { data: work, error: workError } = workResult;
             if (workError) throw workError;
+            const { data: existingPurchase, error: purchaseError } = purchaseResult;
+            if (purchaseError) throw purchaseError;
             if (!work || work.access_type !== 'purchase' ||
                 !['approved', 'Approved'].includes(work.status)) {
                 return res.status(404).json({ error: 'This paid book is not available for purchase.' });
@@ -188,15 +201,6 @@ app.post('/api/payments/initialize', requireVerifiedCheckoutUser, rateLimitCheck
             }
             const amount = getPriceInKobo(work.price);
             if (!amount) return res.status(409).json({ error: 'This book has an invalid price and cannot be purchased.' });
-
-            const { data: existingPurchase, error: purchaseError } = await supabaseAdmin
-                .from('user_purchases')
-                .select('id')
-                .eq('user_id', user.id)
-                .eq('corpus_id', work.id)
-                .limit(1)
-                .maybeSingle();
-            if (purchaseError) throw purchaseError;
             if (existingPurchase) return res.status(409).json({ error: 'You already own this book.' });
 
             const { data: authorProfile, error: profileError } = await supabaseAdmin
@@ -240,21 +244,24 @@ app.post('/api/payments/initialize', requireVerifiedCheckoutUser, rateLimitCheck
         if (typeof planId !== 'string' || !planId.trim()) {
             return res.status(400).json({ error: 'A subscription plan is required.' });
         }
-        const { data: profile, error: profileError } = await supabaseAdmin
-            .from('profiles')
-            .select('is_subscribed')
-            .eq('id', user.id)
-            .maybeSingle();
+        const [profileResult, planResult] = await Promise.all([
+            supabaseAdmin
+                .from('profiles')
+                .select('is_subscribed')
+                .eq('id', user.id)
+                .maybeSingle(),
+            supabaseAdmin
+                .from('subscription_plans')
+                .select('id, amount_ngn, paystack_plan_code, active')
+                .eq('id', planId.trim())
+                .maybeSingle()
+        ]);
+        const { data: profile, error: profileError } = profileResult;
         if (profileError) throw profileError;
         if (profile?.is_subscribed === true) {
             return res.status(409).json({ error: 'You already have an active subscription.' });
         }
-
-        const { data: plan, error: planError } = await supabaseAdmin
-            .from('subscription_plans')
-            .select('id, amount_ngn, paystack_plan_code, active')
-            .eq('id', planId.trim())
-            .maybeSingle();
+        const { data: plan, error: planError } = planResult;
         if (planError) throw planError;
         if (!plan || plan.active !== true) {
             return res.status(404).json({ error: 'This subscription plan is not available.' });
@@ -270,10 +277,10 @@ app.post('/api/payments/initialize', requireVerifiedCheckoutUser, rateLimitCheck
             `https://api.paystack.co/plan/${encodeURIComponent(plan.paystack_plan_code)}`,
             { headers: { Authorization: `Bearer ${secretKey}` } }
         );
-        const planResult = await planResponse.json();
-        if (!planResponse.ok || !planResult.status ||
-            Number(planResult.data?.amount) !== amount ||
-            String(planResult.data?.currency || '').toUpperCase() !== 'NGN') {
+        const paystackPlanResult = await planResponse.json();
+        if (!planResponse.ok || !paystackPlanResult.status ||
+            Number(paystackPlanResult.data?.amount) !== amount ||
+            String(paystackPlanResult.data?.currency || '').toUpperCase() !== 'NGN') {
             console.error('Configured Paystack plan amount does not match the Supabase plan.');
             return res.status(409).json({ error: 'This subscription plan is not configured for the current price.' });
         }

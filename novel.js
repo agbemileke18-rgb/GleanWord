@@ -2284,10 +2284,70 @@ const checkoutOtpError = document.getElementById('checkoutOtpError');
 const sendCheckoutOtpButton = document.getElementById('sendCheckoutOtpBtn');
 const resendCheckoutOtpButton = document.getElementById('resendCheckoutOtpBtn');
 const verifyCheckoutOtpButton = document.getElementById('verifyCheckoutOtpBtn');
+const checkoutTransitionOverlay = document.getElementById('checkout-transition-overlay');
+const checkoutTransitionMessage = document.getElementById('checkout-transition-message');
+const checkoutTransitionLongWait = document.getElementById('checkout-transition-long-wait');
 let pendingCheckoutAction = null;
 let checkoutOtpEmailValue = '';
-let checkoutInitializationInProgress = false;
+let isInitializingCheckout = false;
 let checkoutOtpCooldownInterval = null;
+let checkoutTransitionTimer = null;
+const checkoutButtonStates = new Map();
+
+function setCheckoutButtonsDisabled(disabled) {
+    const buttons = document.querySelectorAll(
+        '.btn-buy, .subscribe-btn, #subscribe-btn, #sidebar-subscribe-btn, #reader-subscribe-btn, #modal-pay-btn, #paystackTriggerBtn'
+    );
+    if (disabled) {
+        buttons.forEach(button => {
+            if (!checkoutButtonStates.has(button)) checkoutButtonStates.set(button, button.disabled);
+            button.disabled = true;
+        });
+        return;
+    }
+    for (const [button, wasDisabled] of checkoutButtonStates) {
+        if (button.isConnected) button.disabled = wasDisabled;
+    }
+    checkoutButtonStates.clear();
+}
+
+function showCheckoutTransition(message) {
+    if (!checkoutTransitionOverlay) return;
+    checkoutTransitionMessage.textContent = message;
+    checkoutTransitionLongWait.classList.remove('visible');
+    checkoutTransitionOverlay.hidden = false;
+    checkoutTransitionOverlay.style.display = 'flex';
+    if (checkoutTransitionTimer) clearTimeout(checkoutTransitionTimer);
+    checkoutTransitionTimer = setTimeout(() => {
+        checkoutTransitionLongWait.classList.add('visible');
+    }, 5000);
+}
+
+function updateCheckoutTransition(message) {
+    if (checkoutTransitionMessage) checkoutTransitionMessage.textContent = message;
+}
+
+function hideCheckoutTransition() {
+    if (!checkoutTransitionOverlay) return;
+    checkoutTransitionOverlay.style.display = 'none';
+    checkoutTransitionOverlay.hidden = true;
+    checkoutTransitionLongWait?.classList.remove('visible');
+    if (checkoutTransitionTimer) {
+        clearTimeout(checkoutTransitionTimer);
+        checkoutTransitionTimer = null;
+    }
+}
+
+function releaseCheckoutLock() {
+    isInitializingCheckout = false;
+    setCheckoutButtonsDisabled(false);
+    hideCheckoutTransition();
+}
+
+function warmCheckoutBackend() {
+    const backendOrigin = BACKEND_API_BASE_URL.replace(/\/api\/?$/, '');
+    void fetch(`${backendOrigin}/health`, { method: 'GET', cache: 'no-store' }).catch(() => {});
+}
 
 function setCheckoutOtpError(message = '') {
     if (checkoutOtpError) checkoutOtpError.textContent = message;
@@ -2339,6 +2399,7 @@ function showCheckoutOtpModal(email = '') {
     if (sendCheckoutOtpButton) sendCheckoutOtpButton.hidden = false;
     if (resendCheckoutOtpButton) resendCheckoutOtpButton.hidden = true;
     if (verifyCheckoutOtpButton) verifyCheckoutOtpButton.hidden = true;
+    warmCheckoutBackend();
     checkoutOtpModal.style.display = 'flex';
     checkoutOtpEmail?.focus();
 }
@@ -2430,16 +2491,23 @@ async function sendCheckoutOtp() {
     }
 }
 
-async function initializeCheckoutAction(action, session) {
-    if (checkoutInitializationInProgress) return;
+async function initializeCheckoutAction(action, session, alreadyLocked = false) {
+    if (isInitializingCheckout && !alreadyLocked) return;
+    if (!alreadyLocked) {
+        isInitializingCheckout = true;
+        setCheckoutButtonsDisabled(true);
+        showCheckoutTransition('Preparing secure Paystack checkout...');
+    }
     if (!session?.access_token) {
+        releaseCheckoutLock();
         showCheckoutOtpModal();
         return;
     }
-    checkoutInitializationInProgress = true;
     const requestBody = action.type === 'book'
         ? { type: 'book', workId: action.workId }
         : { type: 'subscription', planId: action.planId };
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 30000);
     try {
         const response = await fetch(`${BACKEND_API_BASE_URL}/payments/initialize`, {
             method: 'POST',
@@ -2447,45 +2515,63 @@ async function initializeCheckoutAction(action, session) {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${session.access_token}`
             },
-            body: JSON.stringify(requestBody)
+            body: JSON.stringify(requestBody),
+            signal: controller.signal
         });
         const checkout = await readBackendApiResponse(response, 'Start Paystack checkout');
         if (typeof checkout.authorization_url !== 'string' || !checkout.authorization_url) {
             throw new Error('Paystack did not return a checkout URL.');
         }
+        clearTimeout(timeoutId);
+        updateCheckoutTransition("Redirecting to Paystack — please don't refresh or press Back.");
         clearPendingCheckoutAction();
-        window.location.assign(checkout.authorization_url);
+        window.location.href = checkout.authorization_url;
     } catch (error) {
+        clearTimeout(timeoutId);
+        clearPendingCheckoutAction();
+        releaseCheckoutLock();
         console.error('Could not initialize Paystack checkout:', error);
-        alert(error.message || 'Could not start checkout. Please try again.');
-    } finally {
-        checkoutInitializationInProgress = false;
+        const message = error.name === 'AbortError'
+            ? 'Checkout is taking too long to connect. Please try again.'
+            : error.message || 'Could not start checkout. Please try again.';
+        alert(`${message} Select Buy or Subscribe to retry.`);
     }
 }
 
 async function beginCheckoutAction(action) {
+    if (isInitializingCheckout) return;
     setPendingCheckoutAction(action);
-    const { data: { session }, error } = await supabaseClient.auth.getSession();
-    if (error) {
+    isInitializingCheckout = true;
+    setCheckoutButtonsDisabled(true);
+    showCheckoutTransition('Preparing secure Paystack checkout...');
+    try {
+        const { data: { session }, error } = await supabaseClient.auth.getSession();
+        if (error) throw error;
+        if (session?.access_token) {
+            await initializeCheckoutAction(action, session, true);
+        } else {
+            releaseCheckoutLock();
+            showCheckoutOtpModal();
+        }
+    } catch (error) {
+        clearPendingCheckoutAction();
+        releaseCheckoutLock();
         console.error('Could not read the current checkout session:', error);
-        showCheckoutOtpModal();
-        setCheckoutOtpError(error.message || 'Could not check your sign-in status.');
-        return;
-    }
-    if (session?.access_token) {
-        await initializeCheckoutAction(action, session);
-    } else {
-        showCheckoutOtpModal();
+        alert(error.message || 'Could not check your sign-in status. Please try again.');
     }
 }
 
 async function verifyCheckoutOtp() {
+    if (isInitializingCheckout) return;
     const token = String(checkoutOtpCode?.value || '').trim();
     if (!checkoutOtpEmailValue || !/^\d{6}$/.test(token)) {
         setCheckoutOtpError('Enter the 6-digit code sent to your email.');
         return;
     }
     setCheckoutOtpError();
+    isInitializingCheckout = true;
+    setCheckoutButtonsDisabled(true);
+    showCheckoutTransition('Verifying your email...');
     if (verifyCheckoutOtpButton) verifyCheckoutOtpButton.disabled = true;
     try {
         const { data, error } = await supabaseClient.auth.verifyOtp({
@@ -2502,8 +2588,10 @@ async function verifyCheckoutOtp() {
         const action = getStoredCheckoutAction();
         if (!action) throw new Error('Your checkout request expired. Please select Buy or Subscribe again.');
         hideCheckoutOtpModal();
-        await initializeCheckoutAction(action, session);
+        updateCheckoutTransition('Email verified! Opening secure Paystack checkout...');
+        await initializeCheckoutAction(action, session, true);
     } catch (error) {
+        releaseCheckoutLock();
         console.error('Checkout OTP verification failed:', error);
         setCheckoutOtpError(error.message || 'That code is invalid or expired. Check it and try again.');
     } finally {
@@ -2528,17 +2616,13 @@ checkoutOtpCode?.addEventListener('keydown', event => {
 window.addEventListener('DOMContentLoaded', async () => {
     const action = getStoredCheckoutAction();
     if (!action) return;
-    const { data: { session }, error } = await supabaseClient.auth.getSession();
-    if (error) {
-        console.error('Could not resume the pending checkout:', error);
-        showCheckoutOtpModal();
-        return;
-    }
-    if (session?.access_token) {
-        await initializeCheckoutAction(action, session);
-    } else {
-        showCheckoutOtpModal();
-    }
+    await beginCheckoutAction(action);
+});
+
+window.addEventListener('pageshow', event => {
+    if (!event.persisted) return;
+    releaseCheckoutLock();
+    if (verifyCheckoutOtpButton) verifyCheckoutOtpButton.disabled = false;
 });
 
 function initiateSubscription() {
