@@ -46,7 +46,7 @@
       });
     })();
   </script>
-  <link rel="stylesheet" href="novel.css?v=74" />
+  <link rel="stylesheet" href="novel.css?v=82" />
   <link rel="manifest" href="manifest.json" />
 </head>
 
@@ -83,6 +83,7 @@
         <p>Read free preview chapters, subscribe for full access or purchase individual books.</p>
       </section>
 
+      <button id="resume-reading-button" class="resume-banner" type="button" hidden></button>
       <div id="search-status" class="search-status" aria-live="polite" hidden></div>
       <div class="books-grid" id="books-grid"></div>
     </main>
@@ -152,45 +153,73 @@
   </section>
 
   <main id="reader-view" class="container hidden">
-    <div class="reader-toolbar">
-      <button id="back-to-catalog" class="btn-secondary">← Catalog</button>
-      <div class="font-controls">
-        <button id="font-decrease" class="btn-sm">A-</button>
-        <span id="font-size-label">18px</span>
-        <button id="font-increase" class="btn-sm">A+</button>
-        <button id="reader-bookmark-btn" class="icon-btn" title="Bookmark this story"
-          aria-label="Bookmark this story"><span class="reader-bookmark-icon" aria-hidden="true">🔖</span> <span
-            class="reader-bookmark-label">Bookmark</span></button>
-        <button id="reader-theme-toggle" class="icon-btn reader-theme-toggle" type="button"
-          aria-label="Toggle dark mode" title="Toggle dark/light mode">
-          <span class="reader-theme-icon" aria-hidden="true">☾</span>
-          <span class="reader-theme-label">Dark</span>
-        </button>
+    <div class="reader-top-chrome">
+      <div class="reader-toolbar">
+        <button id="back-to-catalog" class="btn-secondary">← Catalog</button>
+        <button id="reader-preferences-btn" class="btn-secondary" type="button" hidden>Reader Preferences</button>
+        <button id="reader-fullscreen-btn" class="btn-secondary" type="button">Full Screen</button>
+        <div class="font-controls">
+          <button id="font-decrease" class="btn-sm">A-</button>
+          <span id="font-size-label">18px</span>
+          <button id="font-increase" class="btn-sm">A+</button>
+          <button id="reader-bookmark-btn" class="icon-btn" title="Bookmark this story"
+            aria-label="Bookmark this story"><span class="reader-bookmark-icon" aria-hidden="true">🔖</span> <span
+              class="reader-bookmark-label">Bookmark</span></button>
+          <button id="reader-theme-toggle" class="icon-btn reader-theme-toggle" type="button"
+            aria-label="Toggle dark mode" title="Toggle dark/light mode">
+            <span class="reader-theme-icon" aria-hidden="true">☾</span>
+            <span class="reader-theme-label">Dark</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="reader-header">
+        <h1 id="reader-book-title">Book Title</h1>
+        <button id="download-original-book-btn" class="btn-secondary" type="button" hidden>Download original</button>
+        <p id="reader-section-title"
+          style="text-transform: uppercase; letter-spacing: 2px; color: gray; margin: 5px 0; font-weight: bold;"></p>
+        <h2 id="reader-chapter-title">Chapter 1</h2>
+      </div>
+
+      <div class="chapter-nav" style="margin: 15px 0;">
+        <button id="prev-chapter-btn" class="btn-secondary">← Previous Chapter/Track</button>
+        <button id="next-chapter-btn" class="btn-secondary">Next Chapter/Track →</button>
       </div>
     </div>
 
-    <div class="reader-header">
-      <h1 id="reader-book-title">Book Title</h1>
-      <button id="download-original-book-btn" class="btn-secondary" type="button" hidden>Download original</button>
-      <p id="reader-section-title"
-        style="text-transform: uppercase; letter-spacing: 2px; color: gray; margin: 5px 0; font-weight: bold;"></p>
-      <h2 id="reader-chapter-title">Chapter 1</h2>
+    <div id="noncomic-reader-viewport" class="noncomic-reader-viewport">
+      <div id="noncomic-reader-clip-frame" class="noncomic-reader-clip-frame">
+        <article class="reader-body" id="reader-body">
+          <p>Night fell gently over the quiet town, casting long shadows across the cobbled streets...</p>
+          <p>The wind carried a faint whisper, continuous and steady, as if telling a secret to anyone willing to stop and
+            listen.</p>
+        </article>
+      </div>
     </div>
-
-    <div class="chapter-nav" style="margin: 15px 0;">
-      <button id="prev-chapter-btn" class="btn-secondary">← Previous Chapter/Track</button>
-      <button id="next-chapter-btn" class="btn-secondary">Next Chapter/Track →</button>
-    </div>
-
-    <article class="reader-body" id="reader-body">
-      <p>Night fell gently over the quiet town, casting long shadows across the cobbled streets...</p>
-      <p>The wind carried a faint whisper, continuous and steady, as if telling a secret to anyone willing to stop and
-        listen.</p>
-    </article>
+    <div id="reader-page-flip-overlay" class="reader-page-flip-overlay" aria-hidden="true" hidden></div>
 
     <div class="page-nav" style="display: flex; justify-content: space-between; margin-top: 15px; margin-bottom: 25px;">
-      <button id="page-left-btn" class="btn-secondary">&larr; Page Left</button>
-      <button id="page-right-btn" class="btn-secondary">Page Right &rarr;</button>
+      <button id="page-left-btn" class="btn-secondary">← Prev</button>
+      <button id="page-right-btn" class="btn-secondary">Next →</button>
+    </div>
+
+    <div id="fullscreen-reader-controls" class="fullscreen-reader-controls" hidden>
+      <button id="fullscreen-page-prev" type="button" class="btn-secondary">← Prev</button>
+      <button id="fullscreen-preferences-btn" type="button" class="btn-secondary" hidden>Preferences</button>
+      <div class="fullscreen-font-controls" aria-label="Font size controls">
+        <button id="fullscreen-font-decrease" type="button" class="btn-sm" aria-label="Decrease font size">A-</button>
+        <span id="fullscreen-font-label">18px</span>
+        <button id="fullscreen-font-increase" type="button" class="btn-sm" aria-label="Increase font size">A+</button>
+      </div>
+      <div class="comic-zoom-controls" aria-label="Comic zoom controls" hidden>
+        <button type="button" data-comic-zoom="out" aria-label="Zoom out">−</button>
+        <button type="button" data-comic-zoom="reset" aria-label="Reset comic zoom">100%</button>
+        <button type="button" data-comic-zoom="in" aria-label="Zoom in">+</button>
+      </div>
+      <button id="fullscreen-theme-toggle" type="button" class="icon-btn" aria-label="Toggle dark mode">Dark</button>
+      <button id="fullscreen-bookmark-btn" type="button" class="icon-btn">🔖 Bookmark</button>
+      <button id="fullscreen-exit-btn" type="button" class="btn-secondary">Exit Full Screen</button>
+      <button id="fullscreen-page-next" type="button" class="btn-secondary">Next →</button>
     </div>
 
     <div id="paywall-banner" class="paywall-overlay hidden">
@@ -201,6 +230,19 @@
       </div>
     </div>
   </main>
+
+  <div id="reading-progress-prompt" class="reading-progress-prompt" hidden>
+    <section class="reading-progress-card" role="dialog" aria-modal="true"
+      aria-labelledby="reading-progress-title" aria-describedby="reading-progress-copy">
+      <h2 id="reading-progress-title">Welcome back</h2>
+      <p id="reading-progress-copy"></p>
+      <p id="reading-progress-large-pdf-note" class="reading-progress-large-pdf-note" hidden></p>
+      <div class="reading-progress-actions">
+        <button id="reading-progress-start-btn" type="button" class="btn-secondary">Start from Chapter 1 / Page 1</button>
+        <button id="reading-progress-continue-btn" type="button" class="btn-primary">Continue</button>
+      </div>
+    </section>
+  </div>
 
   <div id="authorGuideModal" class="modal-overlay hidden" style="display: none;">
     <div class="gleanword-modal-box">
@@ -622,12 +664,15 @@
           <div id="large-upload-warning" role="alert" hidden
             style="margin-top: 8px; padding: 12px; border: 2px solid #b45309; border-radius: 6px; background: #fffbeb; color: #78350f; line-height: 1.45;">
             <strong>Large-file storage warning:</strong> This file is over 45 MiB and will be stored in Cloudflare R2
-            large-file storage. It can upload, but readers may face much longer loading times and heavy mobile data use,
-            especially if they leave and return to the book.
-            <p style="margin: 8px 0 0;">To reduce reader impact, compress the PDF to 45 MiB or below, split it into two
-              or more parts (each 45 MiB or below), or, for comics, use Comic Pages (image upload) for much faster
-              loading and far lower data use. Continuing means accepting that readers may experience slow loads and
-              high data consumption.</p>
+            large-file storage. On average/mobile connections, readers may wait 3–5 minutes per page and use heavy
+            mobile data. Returning to a later page (for example, page 50) may take 20–30+ minutes.
+            <p style="margin: 8px 0 0;">For a better experience, compress the PDF to screen resolution under 45 MiB
+              with Fast Web View enabled, or upload individual Comic Pages (images) for much faster loading and lower
+              data use.</p>
+            <label class="large-upload-acknowledgment">
+              <input id="large-upload-acknowledgment" type="checkbox" />
+              I understand my readers will experience slow loading and heavy data usage
+            </label>
           </div>
           <small style="display: block; margin-top: 5px; opacity: 0.75;">Maximum file size: 150 MiB. Files over 45 MiB
             upload directly to private R2 storage. Comic imports require PDF.</small>
@@ -696,10 +741,11 @@
     <div style="width: 100%; max-width: 560px; padding: 22px; border: 2px solid #b45309; border-radius: 10px; background: #fffbeb; color: #451a03; line-height: 1.5;">
       <h2 id="large-upload-confirmation-title" style="margin: 0 0 10px;">Confirm large-file upload</h2>
       <div id="large-upload-confirmation-copy">
-        <p>This file is over 45 MiB and will be stored in Cloudflare R2 large-file storage. Readers may face much longer
-          loading times and heavy mobile data use, especially if they leave and return to the book.</p>
-        <p>To reduce reader impact, compress the PDF to 45 MiB or below, split it into two or more parts (each 45 MiB or
-          below), or use Comic Pages (image upload) for comics for much faster loading and far lower data use.</p>
+        <p>This file is over 45 MiB and will be stored in Cloudflare R2 large-file storage. On average/mobile
+          connections, readers may wait 3–5 minutes per page and use heavy mobile data. Returning to a later page (for
+          example, page 50) may take 20–30+ minutes.</p>
+        <p>For a better experience, compress the PDF to screen resolution under 45 MiB with Fast Web View enabled, or
+          upload individual Comic Pages (images) for much faster loading and lower data use.</p>
         <p><strong>Uploading anyway means accepting that readers may experience slow loads and high data consumption.</strong></p>
       </div>
       <div style="display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 18px;">
@@ -993,7 +1039,7 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script type="module" src="./novel.js?v=79"></script>
+  <script type="module" src="./novel.js?v=90"></script>
 </body>
 
 </html>

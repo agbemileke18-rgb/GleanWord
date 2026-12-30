@@ -236,6 +236,9 @@ const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_
 });
 let currentFontSize = 18;
 let activeCategory = 'all';
+let currentReadingLayout = localStorage.getItem('gleanword_reading_layout') === 'vertical'
+    ? 'vertical'
+    : 'horizontal';
 
 const themeToggleBtn = document.getElementById('theme-toggle');
 const catalogView = document.getElementById('catalog-view');
@@ -412,16 +415,6 @@ async function toggleSavedBook(work) {
         }
     });
 
-    document.addEventListener('keydown', event => {
-        if (!activeR2ComicPdfNavigate || readerView.classList.contains('hidden') ||
-            event.altKey || event.ctrlKey || event.metaKey ||
-            event.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
-        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-            event.preventDefault();
-            void activeR2ComicPdfNavigate(event.key === 'ArrowRight' ? 1 : -1);
-        }
-    });
-
     if (error) {
         renderSavedBookState(session.user);
         console.error('Failed to update saved books:', error);
@@ -481,6 +474,7 @@ async function fetchWorks(category = 'all') {
 
         loadedWorks = works || [];
         renderCurrentFeed();
+        void refreshResumeReadingButton();
 
     } catch (err) {
         console.error('Failed to load works:', err);
@@ -757,6 +751,1042 @@ async function openBookDetailsModal(work) {
 
 let currentChapterIndex = 0;
 let currentWorkChapters = [];
+let currentReaderWork = null;
+let currentReaderIsComic = false;
+let currentComicPageCount = 0;
+let nonComicResizeTimer = null;
+let horizontalPageTurnLocked = false;
+let horizontalPageTurnTimer = null;
+let horizontalWheelAccumulator = 0;
+let horizontalWheelLockUntil = 0;
+let horizontalWheelResidualDirection = 0;
+let horizontalWheelIdleTimer = null;
+let nonComicHorizontalPageIndex = 0;
+let nonComicHorizontalPageCount = 1;
+const NON_COMIC_HORIZONTAL_PAGE_GAP = 48;
+let nonComicLayoutRevision = 0;
+let nonComicPageTransitionRevision = 0;
+
+function resetNonComicTrackpadPaging() {
+    clearTimeout(horizontalWheelIdleTimer);
+    horizontalWheelIdleTimer = null;
+    horizontalWheelAccumulator = 0;
+    horizontalWheelLockUntil = 0;
+    horizontalWheelResidualDirection = 0;
+}
+
+function armHorizontalWheelIdleReset() {
+    clearTimeout(horizontalWheelIdleTimer);
+    horizontalWheelIdleTimer = setTimeout(resetNonComicTrackpadPaging, 100);
+}
+
+function handleDiscreteHorizontalWheel(event, turnPage) {
+    if (Math.abs(event.deltaX) <= Math.abs(event.deltaY) * 1.2) return false;
+    event.preventDefault();
+
+    const deltaDirection = Math.sign(event.deltaX);
+    if (horizontalWheelResidualDirection) {
+        if (Math.abs(event.deltaX) < 3) {
+            resetNonComicTrackpadPaging();
+            return true;
+        }
+        const reversedCleanly = deltaDirection !== horizontalWheelResidualDirection &&
+            Math.abs(event.deltaX) >= 20;
+        if (reversedCleanly) {
+            resetNonComicTrackpadPaging();
+        } else {
+            armHorizontalWheelIdleReset();
+            return true;
+        }
+    }
+
+    const now = performance.now();
+    if (now < horizontalWheelLockUntil) {
+        armHorizontalWheelIdleReset();
+        return true;
+    }
+    if (horizontalWheelAccumulator && Math.sign(horizontalWheelAccumulator) !== deltaDirection) {
+        horizontalWheelAccumulator = 0;
+    }
+    horizontalWheelAccumulator += event.deltaX;
+    armHorizontalWheelIdleReset();
+    if (Math.abs(horizontalWheelAccumulator) < 45) return true;
+
+    const direction = Math.sign(horizontalWheelAccumulator);
+    horizontalWheelAccumulator = 0;
+    horizontalWheelResidualDirection = direction;
+    horizontalWheelLockUntil = now + 260;
+    armHorizontalWheelIdleReset();
+    turnPage(direction);
+    return true;
+}
+
+function clearNonComicPageFlip() {
+    clearTimeout(horizontalPageTurnTimer);
+    horizontalPageTurnTimer = null;
+    horizontalPageTurnLocked = false;
+    resetNonComicTrackpadPaging();
+    const overlay = document.getElementById('reader-page-flip-overlay');
+    if (overlay) {
+        overlay.classList.remove('flip-forward', 'flip-backward');
+        overlay.hidden = true;
+    }
+}
+
+function getNonComicHorizontalPageWidth(body) {
+    return Math.max(1, Math.floor(body.clientWidth));
+}
+
+function getNonComicScrollProgress() {
+    const body = document.getElementById('reader-body');
+    if (!body || currentReaderIsComic) return 0;
+    if (currentReadingLayout === 'horizontal') {
+        return nonComicHorizontalPageCount > 1
+            ? nonComicHorizontalPageIndex / (nonComicHorizontalPageCount - 1)
+            : 0;
+    }
+    const maxScroll = body.scrollHeight - body.clientHeight;
+    return maxScroll > 0 ? Math.max(0, Math.min(1, body.scrollTop / maxScroll)) : 0;
+}
+
+function setNonComicHorizontalPage(pageIndex, animate = false) {
+    const body = document.getElementById('reader-body');
+    const viewport = document.getElementById('noncomic-reader-viewport');
+    const clipFrame = document.getElementById('noncomic-reader-clip-frame');
+    if (!body || currentReaderIsComic || currentReadingLayout !== 'horizontal') return;
+    const index = Math.max(0, Math.min(nonComicHorizontalPageCount - 1, Math.floor(pageIndex)));
+    nonComicHorizontalPageIndex = index;
+    const pageWidth = getNonComicHorizontalPageWidth(body);
+    const stride = pageWidth + NON_COMIC_HORIZONTAL_PAGE_GAP;
+    const transitionRevision = ++nonComicPageTransitionRevision;
+    const transitionDuration = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 80 : 240;
+    body.style.transition = animate ? `transform ${transitionDuration}ms ease-out` : 'none';
+    body.style.transform = `translate3d(-${index * stride}px, 0, 0)`;
+    body.scrollLeft = 0;
+    body.scrollTop = 0;
+    if (viewport) {
+        viewport.scrollLeft = 0;
+        viewport.scrollTop = 0;
+    }
+    if (clipFrame) {
+        clipFrame.scrollLeft = 0;
+        clipFrame.scrollTop = 0;
+    }
+    if (!animate) requestAnimationFrame(() => {
+        if (transitionRevision === nonComicPageTransitionRevision &&
+            !currentReaderIsComic && currentReadingLayout === 'horizontal') body.style.transition = '';
+    });
+}
+
+function measureNonComicHorizontalLayout(savedProgress = 0, requestedPageIndex = null) {
+    const readerView = document.getElementById('reader-view');
+    const viewport = document.getElementById('noncomic-reader-viewport');
+    const clipFrame = document.getElementById('noncomic-reader-clip-frame');
+    const track = document.getElementById('reader-body');
+    if (!readerView || !viewport || !clipFrame || !track ||
+        currentReaderIsComic || currentReadingLayout !== 'horizontal') return;
+
+    const revision = ++nonComicLayoutRevision;
+    clipFrame.style.width = '100%';
+    clipFrame.style.height = '100%';
+    const pageWidth = Math.floor(clipFrame.clientWidth);
+    const pageHeight = Math.floor(clipFrame.clientHeight);
+    if (pageWidth < 1 || pageHeight < 1) return;
+
+    clipFrame.style.width = `${pageWidth}px`;
+    clipFrame.style.height = `${pageHeight}px`;
+    clipFrame.style.boxSizing = 'border-box';
+    clipFrame.style.overflow = 'hidden';
+    track.style.boxSizing = 'border-box';
+    track.style.width = `${pageWidth}px`;
+    track.style.height = `${pageHeight}px`;
+    track.style.minWidth = '0';
+    track.style.minHeight = '0';
+    track.style.padding = '0';
+    track.style.overflowX = 'visible';
+    track.style.overflowY = 'visible';
+    track.style.columnWidth = `${pageWidth}px`;
+    track.style.columnGap = `${NON_COMIC_HORIZONTAL_PAGE_GAP}px`;
+    track.style.columnFill = 'auto';
+    track.style.transform = 'none';
+    track.style.transition = 'none';
+    track.scrollLeft = 0;
+    track.scrollTop = 0;
+    viewport.scrollLeft = 0;
+    viewport.scrollTop = 0;
+    clipFrame.scrollLeft = 0;
+    clipFrame.scrollTop = 0;
+
+    requestAnimationFrame(() => {
+        if (revision !== nonComicLayoutRevision || currentReaderIsComic ||
+            currentReadingLayout !== 'horizontal') return;
+        const pageCount = Math.max(1, Math.ceil(
+            (track.scrollWidth + NON_COMIC_HORIZONTAL_PAGE_GAP) /
+            (pageWidth + NON_COMIC_HORIZONTAL_PAGE_GAP)
+        ));
+        nonComicHorizontalPageCount = pageCount;
+        const pageIndex = Number.isInteger(requestedPageIndex)
+            ? requestedPageIndex
+            : Math.round(Math.max(0, Math.min(1, savedProgress)) * (pageCount - 1));
+        setNonComicHorizontalPage(pageIndex);
+    });
+}
+
+function clearNonComicHorizontalLayout() {
+    nonComicLayoutRevision++;
+    nonComicPageTransitionRevision++;
+    nonComicHorizontalPageIndex = 0;
+    nonComicHorizontalPageCount = 1;
+    document.getElementById('reader-view')?.classList.remove('non-comic-horizontal-mode');
+    const body = document.getElementById('reader-body');
+    if (body) {
+        body.style.width = '';
+        body.style.height = '';
+        body.style.minWidth = '';
+        body.style.minHeight = '';
+        body.style.padding = '';
+        body.style.overflowX = '';
+        body.style.overflowY = '';
+        body.style.columnWidth = '';
+        body.style.columnGap = '';
+        body.style.columnFill = '';
+        body.style.transform = '';
+        body.style.transition = '';
+    }
+    const clipFrame = document.getElementById('noncomic-reader-clip-frame');
+    if (clipFrame) {
+        clipFrame.style.width = '';
+        clipFrame.style.height = '';
+        clipFrame.style.boxSizing = '';
+        clipFrame.style.overflow = '';
+    }
+}
+
+function applyNonComicReadingLayout(layout, savedProgress) {
+    if (currentReaderIsComic || (layout !== 'horizontal' && layout !== 'vertical')) return;
+    const body = document.getElementById('reader-body');
+    const readerView = document.getElementById('reader-view');
+    if (!body || !readerView) return;
+
+    body.classList.add('non-comic-reader-body');
+    body.dataset.readingLayout = layout;
+    const isHorizontal = layout === 'horizontal';
+    readerView.classList.toggle('non-comic-horizontal-mode', isHorizontal);
+    if (isHorizontal) {
+        requestAnimationFrame(() => {
+            requestAnimationFrame(() => measureNonComicHorizontalLayout(savedProgress));
+        });
+        return;
+    }
+
+    clearNonComicHorizontalLayout();
+    body.style.scrollBehavior = 'auto';
+
+    requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+            if (currentReaderIsComic || body.dataset.readingLayout !== layout) return;
+            const progress = Number.isFinite(savedProgress) ? savedProgress : 0;
+            const maxScroll = Math.max(0, body.scrollHeight - body.clientHeight);
+            body.scrollTop = maxScroll * progress;
+            body.scrollLeft = 0;
+            body.style.scrollBehavior = '';
+        });
+    });
+}
+
+function setNonComicReadingLayout(layout) {
+    if (currentReaderIsComic || (layout !== 'horizontal' && layout !== 'vertical')) return;
+    const progress = getNonComicScrollProgress();
+    clearNonComicPageFlip();
+    currentReadingLayout = layout;
+    localStorage.setItem('gleanword_reading_layout', layout);
+    applyNonComicReadingLayout(layout, progress);
+}
+
+function reflowNonComicReader() {
+    if (currentReaderIsComic || document.getElementById('reader-view').classList.contains('hidden')) return;
+    applyNonComicReadingLayout(currentReadingLayout, getNonComicScrollProgress());
+}
+
+function queueNonComicReflow() {
+    clearTimeout(nonComicResizeTimer);
+    nonComicResizeTimer = setTimeout(reflowNonComicReader, 100);
+}
+
+window.addEventListener('resize', queueNonComicReflow);
+window.addEventListener('orientationchange', queueNonComicReflow);
+let activeReaderProgressTimer = null;
+let suppressReadingProgressUntil = 0;
+let pendingReaderProgress = null;
+let lastLocalProgressSignature = null;
+let lastRenderedProgressWorkId = null;
+let lastRenderedProgressChapterIndex = null;
+let resumePromptResolver = null;
+
+const READING_PROGRESS_STORAGE_PREFIX = 'gleanword-reading-progress:';
+const READING_PROGRESS_FIELDS = 'user_id,work_id,work_type,chapter_index,chapter_label,page_number,total_pages,last_read_at';
+const resumeReadingButton = document.getElementById('resume-reading-button');
+
+function readingProgressStorageKey(workId, userId = null) {
+    return `${READING_PROGRESS_STORAGE_PREFIX}${userId || 'guest'}:${workId}`;
+}
+
+function writeLocalReadingProgress(progress) {
+    try {
+        localStorage.setItem(
+            readingProgressStorageKey(progress.work_id, progress.user_id),
+            JSON.stringify(progress)
+        );
+    } catch (error) {
+        console.warn('Could not save reading progress on this device:', error);
+    }
+}
+
+function isProgressNewer(candidate, existing) {
+    return Boolean(candidate && (!existing ||
+        Date.parse(candidate.last_read_at || 0) > Date.parse(existing.last_read_at || 0)));
+}
+
+function withReadingProgressTimeout(promise, label, timeoutMs = 700) {
+    let timerId;
+    return Promise.race([
+        promise,
+        new Promise((resolve, reject) => {
+            timerId = setTimeout(() => reject(new Error(`${label} timed out.`)), timeoutMs);
+        })
+    ]).finally(() => clearTimeout(timerId));
+}
+
+async function getReadingProgressSession() {
+    try {
+        const result = await withReadingProgressTimeout(
+            supabaseClient.auth.getSession(),
+            'Reading progress authentication'
+        );
+        return result?.data?.session || null;
+    } catch (error) {
+        console.warn('Could not check the account for reading progress; keeping progress on this device:', error);
+        return null;
+    }
+}
+
+async function loadReadingProgress(work) {
+    let progress = getLocalProgressEntries(work.id)
+        .sort((left, right) => Date.parse(right.last_read_at || 0) - Date.parse(left.last_read_at || 0))[0] || null;
+    if (!progress && work.source_file_provider === 'r2' && work.source_file_type === 'pdf') {
+        try {
+            const pageNumber = Number(localStorage.getItem(`r2-comic-last-page:${work.id}`));
+            if (Number.isSafeInteger(pageNumber) && pageNumber > 1) {
+                progress = {
+                    user_id: null,
+                    work_id: work.id,
+                    work_type: work.category || 'comic',
+                    chapter_index: 0,
+                    chapter_label: 'Comic',
+                    page_number: pageNumber,
+                    total_pages: null,
+                    last_read_at: new Date().toISOString(),
+                    work_title: work.title,
+                    work_category: work.category
+                };
+                writeLocalReadingProgress(progress);
+            }
+        } catch (error) {
+            console.warn('Could not read the previous comic page:', error);
+        }
+    }
+    if (progress) {
+        void mergeCloudReadingProgress(work, progress);
+        return progress;
+    }
+
+    const session = await getReadingProgressSession();
+    const userId = session?.user?.id || null;
+    if (!userId) return null;
+    try {
+        const result = await withReadingProgressTimeout(
+            supabaseClient
+                .from('reading_progress')
+                .select(READING_PROGRESS_FIELDS)
+                .eq('user_id', userId)
+                .eq('work_id', work.id)
+                .maybeSingle(),
+            'Cloud reading progress lookup'
+        );
+        if (result?.error) {
+            console.warn('Could not load cloud reading progress; using this device’s saved position:', result.error);
+            return null;
+        }
+        if (!result?.data) return null;
+        progress = { ...result.data, work_title: work.title, work_category: work.category };
+        writeLocalReadingProgress(progress);
+    } catch (error) {
+        console.warn('Could not load cloud reading progress; using this device’s saved position:', error);
+    }
+    return progress;
+}
+
+async function mergeCloudReadingProgress(work, localProgress) {
+    const session = await getReadingProgressSession();
+    const userId = session?.user?.id || null;
+    if (!userId) return;
+    try {
+        const result = await withReadingProgressTimeout(
+            supabaseClient
+                .from('reading_progress')
+                .select(READING_PROGRESS_FIELDS)
+                .eq('user_id', userId)
+                .eq('work_id', work.id)
+                .maybeSingle(),
+            'Cloud reading progress lookup'
+        );
+        if (result?.error) {
+            console.warn('Could not merge cloud reading progress; keeping the local position:', result.error);
+        } else if (isProgressNewer(result?.data, localProgress)) {
+            writeLocalReadingProgress({
+                ...result.data,
+                work_title: work.title,
+                work_category: work.category
+            });
+        } else if (isProgressNewer(localProgress, result?.data)) {
+            void syncReadingProgress({ ...localProgress, user_id: userId });
+        }
+    } catch (error) {
+        console.warn('Could not merge cloud reading progress; keeping the local position:', error);
+    }
+}
+
+async function syncReadingProgress(progress) {
+    try {
+        const session = await getReadingProgressSession();
+        const userId = progress.user_id || session?.user?.id;
+        if (!userId) return;
+        const payload = {
+            user_id: userId,
+            work_id: progress.work_id,
+            work_type: progress.work_type,
+            chapter_index: progress.chapter_index,
+            chapter_label: progress.chapter_label,
+            page_number: progress.page_number,
+            total_pages: progress.total_pages,
+            last_read_at: progress.last_read_at
+        };
+        const result = await withReadingProgressTimeout(
+            supabaseClient
+                .from('reading_progress')
+                .select(READING_PROGRESS_FIELDS)
+                .eq('user_id', userId)
+                .eq('work_id', progress.work_id)
+                .maybeSingle(),
+            'Cloud reading progress comparison'
+        );
+        if (result?.error) {
+            console.warn('Could not compare cloud reading progress before saving:', result.error);
+            return;
+        }
+        if (isProgressNewer(result?.data, payload)) {
+            writeLocalReadingProgress({
+                ...result.data,
+                work_title: progress.work_title,
+                work_category: progress.work_category
+            });
+            return;
+        }
+        const saved = await withReadingProgressTimeout(
+            supabaseClient
+                .from('reading_progress')
+                .upsert(payload, { onConflict: 'user_id,work_id' }),
+            'Cloud reading progress save'
+        );
+        if (saved?.error) console.warn('Could not sync reading progress to Supabase:', saved.error);
+    } catch (error) {
+        console.warn('Could not sync reading progress to Supabase; local progress is preserved:', error);
+    }
+}
+
+function scheduleReadingProgressSave(pageDetails = {}) {
+    const work = currentReaderWork;
+    if (!work || !document.getElementById('reader-view')?.classList.contains('hidden')) return;
+    const chapter = currentWorkChapters[currentChapterIndex];
+    const chapterTitle = document.getElementById('reader-chapter-title')?.textContent ||
+        chapter?.title || '';
+    const body = document.getElementById('reader-body');
+    const defaultPageNumber = currentReaderIsComic
+        ? Math.max(1, Math.floor((body?.scrollLeft || 0) / Math.max(1, body?.clientWidth || 1)) + 1)
+        : currentReadingLayout === 'horizontal'
+            ? nonComicHorizontalPageIndex + 1
+            : Math.max(1, Math.floor((body?.scrollTop || 0) / Math.max(1, body?.clientHeight || 1)) + 1);
+    const totalPages = Object.prototype.hasOwnProperty.call(pageDetails, 'totalPages')
+        ? pageDetails.totalPages
+        : currentReaderIsComic
+            ? currentComicPageCount || null
+            : currentReadingLayout === 'horizontal'
+                ? nonComicHorizontalPageCount
+                : Math.max(1, Math.ceil((body?.scrollHeight || 1) / Math.max(1, body?.clientHeight || 1)));
+    const progress = {
+        user_id: null,
+        work_id: work.id,
+        work_type: work.category || 'book',
+        chapter_index: currentChapterIndex,
+        chapter_label: chapterTitle,
+        page_number: pageDetails.pageNumber ?? defaultPageNumber,
+        total_pages: totalPages,
+        last_read_at: new Date().toISOString(),
+        work_title: work.title,
+        work_category: work.category
+    };
+
+    const signature = `${progress.work_id}:${progress.chapter_index}:${progress.page_number}`;
+    if (signature === lastLocalProgressSignature) return;
+    lastLocalProgressSignature = signature;
+    pendingReaderProgress = progress;
+    writeLocalReadingProgress(progress);
+    clearTimeout(activeReaderProgressTimer);
+    activeReaderProgressTimer = setTimeout(() => {
+        void flushReadingProgress();
+    }, 100);
+}
+
+function saveInitialReadingProgress(work, pageNumber, totalPages = null) {
+    const chapter = currentWorkChapters[currentChapterIndex];
+    const chapterLabel = currentReaderIsComic
+        ? 'Comic'
+        : document.getElementById('reader-chapter-title')?.textContent || chapter?.title || '';
+    const progress = {
+        user_id: null,
+        work_id: work.id,
+        work_type: work.category || 'book',
+        chapter_index: currentChapterIndex,
+        chapter_label: chapterLabel,
+        page_number: Math.max(1, Number(pageNumber) || 1),
+        total_pages: totalPages,
+        last_read_at: new Date().toISOString(),
+        work_title: work.title,
+        work_category: work.category
+    };
+    lastLocalProgressSignature = `${progress.work_id}:${progress.chapter_index}:${progress.page_number}`;
+    pendingReaderProgress = progress;
+    writeLocalReadingProgress(progress);
+    showResumeReadingButton(progress);
+    clearTimeout(activeReaderProgressTimer);
+    activeReaderProgressTimer = setTimeout(() => {
+        void flushReadingProgress();
+    }, 100);
+}
+
+async function flushReadingProgress(waitForSync = false) {
+    clearTimeout(activeReaderProgressTimer);
+    activeReaderProgressTimer = null;
+    const progress = pendingReaderProgress;
+    pendingReaderProgress = null;
+    if (!progress) {
+        void refreshResumeReadingButton();
+        return;
+    }
+    writeLocalReadingProgress(progress);
+    const sync = async () => {
+        const session = await getReadingProgressSession();
+        progress.user_id = session?.user?.id || null;
+        writeLocalReadingProgress(progress);
+        if (progress.user_id) await syncReadingProgress(progress);
+    };
+    if (waitForSync) {
+        await sync();
+    } else {
+        void sync();
+    }
+    void refreshResumeReadingButton();
+}
+
+window.addEventListener('pagehide', () => {
+    void flushReadingProgress();
+});
+
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') void flushReadingProgress();
+});
+
+function promptToResumeReading(work, progress) {
+    const prompt = document.getElementById('reading-progress-prompt');
+    const copy = document.getElementById('reading-progress-copy');
+    const largePdfNote = document.getElementById('reading-progress-large-pdf-note');
+    if (!prompt || !copy) return Promise.resolve(true);
+
+    const isComic = String(work.category || '').toLowerCase() === 'comic';
+    const savedLocation = isComic
+        ? `Page ${progress.page_number}`
+        : `${progress.chapter_label || `Chapter ${progress.chapter_index + 1}`}${progress.page_number > 1 ? `, Page ${progress.page_number}` : ''}`;
+    copy.textContent = `Welcome back — you stopped at ${savedLocation}. Do you want to continue from where you stopped reading?`;
+    const isLargeR2Pdf = work.source_file_provider === 'r2' &&
+        work.source_file_type === 'pdf' && progress.page_number > 1;
+    largePdfNote.hidden = !isLargeR2Pdf;
+    if (isLargeR2Pdf) {
+        largePdfNote.textContent = `Large PDF: jumping to Page ${progress.page_number} may take a few minutes to load.`;
+    }
+    prompt.hidden = false;
+    document.getElementById('reading-progress-continue-btn')?.focus();
+    return new Promise(resolve => {
+        resumePromptResolver = resolve;
+    });
+}
+
+function finishReadingProgressPrompt(continueReading) {
+    if (!resumePromptResolver) return;
+    const resolve = resumePromptResolver;
+    resumePromptResolver = null;
+    document.getElementById('reading-progress-prompt').hidden = true;
+    resolve(continueReading);
+}
+
+document.getElementById('reading-progress-continue-btn')?.addEventListener('click', () => {
+    finishReadingProgressPrompt(true);
+});
+document.getElementById('reading-progress-start-btn')?.addEventListener('click', () => {
+    finishReadingProgressPrompt(false);
+});
+
+let fullscreenControlsTimer = null;
+
+function showFullscreenReaderControls(visible, autoHide = false) {
+    const controls = document.getElementById('fullscreen-reader-controls');
+    if (!controls || !readerView.classList.contains('reader-full-screen')) return;
+    clearTimeout(fullscreenControlsTimer);
+    controls.hidden = !visible;
+    readerView.classList.toggle('fullscreen-controls-visible', visible);
+    if (visible && autoHide) {
+        fullscreenControlsTimer = setTimeout(() => {
+            showFullscreenReaderControls(false);
+        }, 5000);
+    }
+}
+
+function setReaderFullScreen(enabled) {
+    readerView.classList.toggle('reader-full-screen', enabled);
+    document.getElementById('reader-fullscreen-btn')?.setAttribute('aria-pressed', String(enabled));
+    if (enabled) {
+        const fontLabel = document.getElementById('fullscreen-font-label');
+        if (fontLabel) fontLabel.textContent = `${currentFontSize}px`;
+        showFullscreenReaderControls(true, true);
+    } else {
+        clearTimeout(fullscreenControlsTimer);
+        readerView.classList.remove('fullscreen-controls-visible');
+        const controls = document.getElementById('fullscreen-reader-controls');
+        if (controls) controls.hidden = true;
+    }
+    if (!currentReaderIsComic) queueNonComicReflow();
+}
+
+function exitReaderFullScreen() {
+    setReaderFullScreen(false);
+}
+
+document.getElementById('reader-fullscreen-btn')?.addEventListener('click', () => {
+    setReaderFullScreen(true);
+});
+document.getElementById('fullscreen-exit-btn')?.addEventListener('click', exitReaderFullScreen);
+document.getElementById('fullscreen-page-prev')?.addEventListener('click', () => {
+    document.getElementById('page-left-btn')?.click();
+});
+document.getElementById('fullscreen-page-next')?.addEventListener('click', () => {
+    document.getElementById('page-right-btn')?.click();
+});
+document.getElementById('fullscreen-font-decrease')?.addEventListener('click', () => {
+    if (currentFontSize > 14) {
+        currentFontSize -= 2;
+        updateFontSize();
+    }
+});
+document.getElementById('fullscreen-font-increase')?.addEventListener('click', () => {
+    if (currentFontSize < 28) {
+        currentFontSize += 2;
+        updateFontSize();
+    }
+});
+document.getElementById('fullscreen-theme-toggle')?.addEventListener('click', () => {
+    setDarkMode(!document.body.classList.contains('dark-mode'));
+});
+document.getElementById('fullscreen-bookmark-btn')?.addEventListener('click', () => {
+    document.getElementById('reader-bookmark-btn')?.click();
+});
+
+document.getElementById('reader-body')?.addEventListener('click', event => {
+    if (!readerView.classList.contains('reader-full-screen') ||
+        event.detail > 1 ||
+        event.target.closest('.fullscreen-reader-controls') ||
+        event.target.closest('button, a, input, textarea, select')) return;
+    const bounds = !currentReaderIsComic && currentReadingLayout === 'horizontal'
+        ? readerViewport.getBoundingClientRect()
+        : event.currentTarget.getBoundingClientRect();
+    const x = event.clientX - bounds.left;
+    const y = event.clientY - bounds.top;
+    if (x < bounds.width * 0.3 || x > bounds.width * 0.7 ||
+        y < bounds.height * 0.25 || y > bounds.height * 0.75) return;
+    const controls = document.getElementById('fullscreen-reader-controls');
+    showFullscreenReaderControls(Boolean(controls?.hidden), true);
+});
+
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && readerView.classList.contains('reader-full-screen')) {
+        setReaderFullScreen(false);
+    }
+});
+
+function getLocalProgressEntries(workId = null) {
+    const entries = [];
+    try {
+        for (let index = 0; index < localStorage.length; index++) {
+            const key = localStorage.key(index);
+            if (!key?.startsWith(READING_PROGRESS_STORAGE_PREFIX)) continue;
+            const progress = JSON.parse(localStorage.getItem(key) || 'null');
+            if (progress && (!workId || progress.work_id === workId)) entries.push(progress);
+        }
+    } catch (error) {
+        console.warn('Could not list saved reading progress:', error);
+    }
+    return entries;
+}
+
+function findCachedProgressWork(progress) {
+    if (!progress) return null;
+    if (currentReaderWork?.id === progress.work_id) return currentReaderWork;
+    return loadedWorks.find(work => work.id === progress.work_id) || null;
+}
+
+function showResumeReadingButton(progress) {
+    if (!resumeReadingButton || !progress) return;
+    const work = findCachedProgressWork(progress);
+    const title = work?.title || progress.work_title || 'your last-read book';
+    const category = work?.category || progress.work_category || progress.work_type;
+    const location = String(category || '').toLowerCase() === 'comic'
+        ? `Page ${progress.page_number}`
+        : progress.chapter_label || `Chapter ${Number(progress.chapter_index || 0) + 1}`;
+    resumeReadingButton.textContent = `Welcome back — Continue ${title} at ${location}`;
+    resumeReadingButton.hidden = false;
+    resumeReadingButton.onclick = async () => {
+        resumeReadingButton.disabled = true;
+        try {
+            let targetWork = findCachedProgressWork(progress);
+            if (!targetWork) {
+                const result = await withReadingProgressTimeout(
+                    supabaseClient
+                        .from('works')
+                        .select('*, profiles!author_id(paystack_subaccount_code, payout_region, intl_payout_details)')
+                        .eq('id', progress.work_id)
+                        .single(),
+                    'Last-read work lookup'
+                );
+                if (result?.error) throw result.error;
+                targetWork = result?.data;
+            }
+            if (!targetWork) throw new Error('The saved work is not available in the catalog.');
+            await openReaderForWork(targetWork, { resumeProgress: progress });
+        } catch (error) {
+            console.error('Could not continue the most recently read work:', error);
+            alert('Could not reopen your last-read book. Please try again.');
+        } finally {
+            resumeReadingButton.disabled = false;
+        }
+    };
+}
+
+async function refreshResumeReadingButton() {
+    if (!resumeReadingButton) return;
+    let latestProgress = getLocalProgressEntries()
+        .sort((left, right) => Date.parse(right.last_read_at || 0) - Date.parse(left.last_read_at || 0))[0] || null;
+    if (latestProgress) showResumeReadingButton(latestProgress);
+    else resumeReadingButton.hidden = true;
+
+    const session = await getReadingProgressSession();
+    const userId = session?.user?.id || null;
+    if (userId) {
+        try {
+            const result = await withReadingProgressTimeout(
+                supabaseClient
+                    .from('reading_progress')
+                    .select(READING_PROGRESS_FIELDS)
+                    .eq('user_id', userId)
+                    .order('last_read_at', { ascending: false })
+                    .limit(1)
+                    .maybeSingle(),
+                'Latest cloud reading progress lookup'
+            );
+            if (result?.error) {
+                console.warn('Could not find the latest cloud reading position:', result.error);
+            } else if (isProgressNewer(result?.data, latestProgress)) {
+                latestProgress = { ...result.data };
+                const cachedWork = findCachedProgressWork(latestProgress);
+                latestProgress.work_title = cachedWork?.title;
+                latestProgress.work_category = cachedWork?.category;
+                writeLocalReadingProgress(latestProgress);
+                showResumeReadingButton(latestProgress);
+            }
+        } catch (error) {
+            console.warn('Could not find the latest cloud reading position:', error);
+        }
+    }
+}
+
+document.getElementById('reader-body')?.addEventListener('scroll', () => {
+    if (!currentReaderWork || activeR2ComicPdfNavigate) return;
+    if (Date.now() < suppressReadingProgressUntil) return;
+    if (currentReaderIsComic) {
+        const surface = activeComicZoomSurface();
+        const pageNumber = Number(surface?.dataset.comicPageNumber) ||
+            Math.max(1, Math.round((document.getElementById('reader-body').scrollLeft || 0) /
+                Math.max(1, document.getElementById('reader-body').clientWidth)) + 1);
+        scheduleReadingProgressSave({ pageNumber, totalPages: currentComicPageCount || null });
+    } else {
+        scheduleReadingProgressSave();
+    }
+});
+
+let comicZoomScale = 1;
+let comicZoomSurface = null;
+let comicZoomPageIndex = -1;
+let comicZoomBaseScrollPosition = null;
+let comicZoomGestureOccurred = false;
+let comicPinchStart = null;
+let comicLastTap = null;
+let comicMousePanStart = null;
+
+function activeComicZoomSurface() {
+    const body = document.getElementById('reader-body');
+    const surfaces = Array.from(body?.querySelectorAll('.comic-page-surface') || []);
+    if (!surfaces.length) return null;
+    if (comicZoomScale > 1 && comicZoomSurface?.isConnected) return comicZoomSurface;
+    if (surfaces.length === 1) return surfaces[0];
+    const viewportCenter = body.scrollLeft + body.clientWidth / 2;
+    const pageIndex = surfaces.reduce((closestIndex, surface, index) => {
+        const surfaceCenter = surface.offsetLeft + surface.offsetWidth / 2;
+        const closest = surfaces[closestIndex];
+        const closestCenter = closest.offsetLeft + closest.offsetWidth / 2;
+        return Math.abs(surfaceCenter - viewportCenter) <
+            Math.abs(closestCenter - viewportCenter)
+            ? index
+            : closestIndex;
+    }, 0);
+    if (pageIndex !== comicZoomPageIndex) {
+        resetComicZoom();
+        comicZoomPageIndex = pageIndex;
+    }
+    return surfaces[pageIndex];
+}
+
+function updateComicZoomLabels() {
+    document.querySelectorAll('[data-comic-zoom="reset"]').forEach(button => {
+        button.textContent = `${Math.round(comicZoomScale * 100)}%`;
+    });
+}
+
+function applyComicZoomTransform(surface = activeComicZoomSurface()) {
+    if (!surface) return;
+    comicZoomSurface = surface;
+    const body = document.getElementById('reader-body');
+    const zoomed = comicZoomScale > 1;
+    const surfaces = Array.from(body?.querySelectorAll('.comic-page-surface') || []);
+    if (body) {
+        if (zoomed) body.dataset.comicZoomed = 'true';
+        else delete body.dataset.comicZoomed;
+        body.style.overflowY = zoomed ? 'hidden' : 'auto';
+        surfaces.forEach(page => page.classList.toggle('is-comic-zoom-active', zoomed && page === surface));
+        if (zoomed) {
+            const pdfToolbar = body.querySelector('.comic-pdf-toolbar');
+            body.style.setProperty(
+                '--comic-pdf-toolbar-height',
+                `${pdfToolbar?.getBoundingClientRect().height || 0}px`
+            );
+        } else {
+            body.style.removeProperty('--comic-pdf-toolbar-height');
+        }
+    }
+
+    const image = surface.querySelector('img');
+    if (image) {
+        image.style.width = `${comicZoomScale * 100}%`;
+        image.style.maxWidth = zoomed ? 'none' : '100%';
+        image.style.height = 'auto';
+        image.style.display = 'block';
+        image.style.margin = zoomed ? '0' : '0 auto';
+        image.style.transform = '';
+        image.style.transformOrigin = '';
+        surface.style.transform = '';
+    } else {
+        const canvas = surface.querySelector('canvas');
+        const spacer = canvas?.parentElement;
+        if (canvas && spacer?.classList.contains('comic-pdf-canvas-spacer')) {
+            const baseWidth = Number(canvas.dataset.baseWidth) || parseFloat(canvas.style.width) || 0;
+            const baseHeight = Number(canvas.dataset.baseHeight) || parseFloat(canvas.style.height) || 0;
+            spacer.style.width = `${baseWidth * comicZoomScale}px`;
+            spacer.style.height = `${baseHeight * comicZoomScale}px`;
+            spacer.style.margin = zoomed ? '0' : '0 auto 12px';
+            canvas.style.transformOrigin = '0 0';
+            canvas.style.transform = zoomed ? `scale(${comicZoomScale})` : '';
+        }
+    }
+    surface.style.touchAction = zoomed ? 'pan-x pan-y' : 'pan-y';
+    surface.style.scrollBehavior = 'auto';
+    updateComicZoomLabels();
+}
+
+function setComicZoom(scale, clientX = null, clientY = null) {
+    const surface = activeComicZoomSurface();
+    if (!currentReaderIsComic || !surface) return;
+    const nextScale = Math.max(1, Math.min(3, scale));
+    if (nextScale === 1) {
+        resetComicZoom();
+        return;
+    }
+    const body = document.getElementById('reader-body');
+    const media = surface.querySelector('img, canvas');
+    if (nextScale !== comicZoomScale) {
+        const rect = media?.getBoundingClientRect() || surface.getBoundingClientRect();
+        const viewport = surface.getBoundingClientRect();
+        if (nextScale > 1 && comicZoomScale === 1 && body) {
+            comicZoomBaseScrollPosition = { left: body.scrollLeft, top: body.scrollTop };
+        }
+        const focalX = clientX ?? (viewport.left + surface.clientWidth / 2);
+        const focalY = clientY ?? (viewport.top + surface.clientHeight / 2);
+        const ratio = nextScale / comicZoomScale;
+        const nextScrollLeft = surface.scrollLeft + (focalX - rect.left) * (ratio - 1);
+        const nextScrollTop = surface.scrollTop + (focalY - rect.top) * (ratio - 1);
+        comicZoomScale = nextScale;
+        applyComicZoomTransform(surface);
+        surface.scrollLeft = Math.max(0, Math.min(surface.scrollWidth - surface.clientWidth, nextScrollLeft));
+        surface.scrollTop = Math.max(0, Math.min(surface.scrollHeight - surface.clientHeight, nextScrollTop));
+        if (body) {
+            body.scrollLeft = 0;
+            body.scrollTop = 0;
+        }
+        return;
+    }
+    applyComicZoomTransform(surface);
+}
+
+function resetComicZoom() {
+    const surface = comicZoomSurface;
+    const wasZoomed = comicZoomScale > 1;
+    comicZoomScale = 1;
+    if (surface?.isConnected) {
+        surface.scrollLeft = 0;
+        surface.scrollTop = 0;
+        applyComicZoomTransform(surface);
+    } else {
+        document.getElementById('reader-body')?.removeAttribute('data-comic-zoomed');
+    }
+    if (wasZoomed && comicZoomBaseScrollPosition) {
+        const body = document.getElementById('reader-body');
+        if (body) {
+            body.scrollLeft = comicZoomBaseScrollPosition.left;
+            body.scrollTop = comicZoomBaseScrollPosition.top;
+        }
+    }
+    comicZoomBaseScrollPosition = null;
+    comicZoomSurface = null;
+    comicZoomPageIndex = -1;
+    updateComicZoomLabels();
+}
+
+function createComicZoomControls() {
+    const controls = document.createElement('div');
+    controls.className = 'comic-zoom-controls';
+    controls.setAttribute('aria-label', 'Comic zoom controls');
+    controls.innerHTML = `
+        <button type="button" data-comic-zoom="out" aria-label="Zoom out">−</button>
+        <button type="button" data-comic-zoom="reset" aria-label="Reset comic zoom">100%</button>
+        <button type="button" data-comic-zoom="in" aria-label="Zoom in">+</button>
+    `;
+    return controls;
+}
+
+document.addEventListener('click', event => {
+    const button = event.target.closest('[data-comic-zoom]');
+    if (!button || !currentReaderIsComic) return;
+    const action = button.dataset.comicZoom;
+    if (action === 'in') setComicZoom(comicZoomScale + 0.25);
+    else if (action === 'out') setComicZoom(comicZoomScale - 0.25);
+    else resetComicZoom();
+});
+
+document.getElementById('reader-body')?.addEventListener('touchstart', event => {
+    if (!currentReaderIsComic) return;
+    if (event.touches.length >= 2) {
+        const surface = event.target.closest('.comic-page-surface');
+        if (!surface) return;
+        event.preventDefault();
+        comicZoomGestureOccurred = true;
+        const first = event.touches[0];
+        const second = event.touches[1];
+        comicPinchStart = {
+            distance: Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY),
+            scale: comicZoomScale,
+            surface
+        };
+    }
+}, { passive: false });
+
+document.getElementById('reader-body')?.addEventListener('touchmove', event => {
+    if (!currentReaderIsComic) return;
+    if (event.touches.length >= 2 && comicPinchStart) {
+        event.preventDefault();
+        const first = event.touches[0];
+        const second = event.touches[1];
+        const distance = Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY);
+        const centerX = (first.clientX + second.clientX) / 2;
+        const centerY = (first.clientY + second.clientY) / 2;
+        setComicZoom(comicPinchStart.scale * distance / Math.max(1, comicPinchStart.distance), centerX, centerY);
+    }
+}, { passive: false });
+
+document.getElementById('reader-body')?.addEventListener('touchend', event => {
+    if (!currentReaderIsComic) return;
+    if (!event.touches.length) {
+        comicPinchStart = null;
+        if (comicZoomGestureOccurred) {
+            comicZoomGestureOccurred = false;
+            comicLastTap = null;
+            return;
+        }
+        const touch = event.changedTouches[0];
+        if (!touch) return;
+        const now = Date.now();
+        if (comicLastTap && now - comicLastTap.time < 320 &&
+            Math.hypot(touch.clientX - comicLastTap.x, touch.clientY - comicLastTap.y) < 32) {
+            event.preventDefault();
+            setComicZoom(comicZoomScale > 1 ? 1 : 2.2, touch.clientX, touch.clientY);
+            comicLastTap = null;
+        } else {
+            comicLastTap = { time: now, x: touch.clientX, y: touch.clientY };
+        }
+    }
+}, { passive: false });
+
+document.getElementById('reader-body')?.addEventListener('dblclick', event => {
+    if (!currentReaderIsComic || !event.target.closest('.comic-page-surface')) return;
+    event.preventDefault();
+    setComicZoom(comicZoomScale > 1 ? 1 : 2.2, event.clientX, event.clientY);
+});
+
+document.getElementById('reader-body')?.addEventListener('pointerdown', event => {
+    if (!currentReaderIsComic || event.pointerType !== 'mouse' || comicZoomScale <= 1 ||
+        !event.target.closest('.comic-page-surface')) return;
+    event.preventDefault();
+    comicMousePanStart = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    event.currentTarget.setPointerCapture(event.pointerId);
+});
+
+document.getElementById('reader-body')?.addEventListener('pointermove', event => {
+    if (!comicMousePanStart || comicMousePanStart.id !== event.pointerId) return;
+    const surface = comicZoomSurface;
+    if (surface?.isConnected && comicZoomScale > 1) {
+        surface.scrollLeft -= event.clientX - comicMousePanStart.x;
+        surface.scrollTop -= event.clientY - comicMousePanStart.y;
+    }
+    comicMousePanStart = { id: event.pointerId, x: event.clientX, y: event.clientY };
+});
+
+document.getElementById('reader-body')?.addEventListener('pointerup', event => {
+    if (comicMousePanStart?.id === event.pointerId) comicMousePanStart = null;
+});
 
 document.getElementById('download-original-book-btn')?.addEventListener('click', async () => {
     const downloadWindow = window.open('about:blank', '_blank');
@@ -782,11 +1812,23 @@ document.getElementById('download-original-book-btn')?.addEventListener('click',
     }
 });
 
-async function openReaderForWork(work) {
+async function openReaderForWork(work, options = {}) {
     const { sessionId: openSessionId, cleanupPromise } = invalidateR2ComicReaderSession();
+    clearNonComicPageFlip();
     await cleanupPromise;
     if (openSessionId !== r2ComicReaderSessionId) return;
+    await flushReadingProgress();
+    if (openSessionId !== r2ComicReaderSessionId) return;
     window.currentwork = work;
+    window.currentWork = work;
+    currentReaderWork = work;
+    lastLocalProgressSignature = null;
+    currentReaderIsComic = String(work.category || '').toLowerCase() === 'comic';
+    currentComicPageCount = 0;
+    lastRenderedProgressWorkId = null;
+    lastRenderedProgressChapterIndex = null;
+    resetComicZoom();
+    exitReaderFullScreen();
     const downloadOriginalButton = document.getElementById('download-original-book-btn');
     if (downloadOriginalButton) downloadOriginalButton.hidden = !work.source_file_path;
     trackEvent('view_book', {
@@ -802,33 +1844,60 @@ async function openReaderForWork(work) {
     document.getElementById('reader-book-title').textContent = work.title;
 
     const readerBody = document.getElementById('reader-body');
+    readerView.querySelector('.comic-page-toolbar')?.remove();
 
-    // 1. RESET readerBody styles so comic styles NEVER bleed into regular books
     readerBody.style.textAlign = 'left';
     readerBody.style.overflowY = '';
     readerBody.style.maxHeight = '';
     readerBody.style.paddingTop = '';
+    readerBody.classList.toggle('comic-reader-body', currentReaderIsComic);
+    readerBody.classList.toggle('non-comic-reader-body', !currentReaderIsComic);
+    readerView.classList.toggle('reader-comic-mode', currentReaderIsComic);
+    document.querySelector('#fullscreen-reader-controls .comic-zoom-controls').hidden = !currentReaderIsComic;
+    document.getElementById('reader-preferences-btn').hidden = currentReaderIsComic;
+    document.getElementById('fullscreen-preferences-btn').hidden = currentReaderIsComic;
+    if (currentReaderIsComic) {
+        clearNonComicHorizontalLayout();
+        readerBody.style.scrollBehavior = '';
+        delete readerBody.dataset.readingLayout;
+    } else {
+        applyNonComicReadingLayout(currentReadingLayout);
+    }
+    readerBody.innerHTML = currentReaderIsComic ? '<p>Loading comic...</p>' : '<p>Loading content...</p>';
 
-    const isComic = work.category && work.category.toLowerCase() === 'comic';
+    let resumeAtProgress = options.resumeProgress || await loadReadingProgress(work);
+    if (openSessionId !== r2ComicReaderSessionId) return;
+    let startingFromBeginning = false;
+    if (!options.resumeProgress && resumeAtProgress &&
+        (Number(resumeAtProgress.chapter_index) > 0 || Number(resumeAtProgress.page_number) > 1)) {
+        const shouldContinue = await promptToResumeReading(work, resumeAtProgress);
+        if (openSessionId !== r2ComicReaderSessionId) return;
+        if (!shouldContinue) {
+            resumeAtProgress = null;
+            startingFromBeginning = true;
+        }
+    }
+
+    const isComic = currentReaderIsComic;
 
     const chapterTitleEl = document.getElementById('reader-chapter-title');
-    const nextChapterBtn = document.querySelector('#reader-view button[onclick*="next"], .next-chapter-btn'); // adjust selector if needed
-    const fontControls = document.getElementById('font-size-display')?.parentElement;
+    const fontControls = document.querySelector('.reader-toolbar .font-controls');
+    const chapterNavigation = document.querySelector('#reader-view .reader-top-chrome > .chapter-nav');
 
     if (isComic) {
         if (chapterTitleEl) chapterTitleEl.style.display = 'none';
         if (fontControls) fontControls.style.visibility = 'hidden';
-        const readerHeader = document.querySelector('#reader-view .reader-header, #reader-book-title')?.parentElement;
-        if (readerHeader) readerHeader.style.marginBottom = '8px';
+        if (chapterNavigation) chapterNavigation.style.display = 'none';
         readerBody.style.paddingTop = '0px';
         readerBody.style.marginTop = '0px';
     } else {
         if (chapterTitleEl) chapterTitleEl.style.display = '';
         if (fontControls) fontControls.style.visibility = 'visible';
+        if (chapterNavigation) chapterNavigation.style.display = '';
+        readerBody.style.marginTop = '';
     }
 
     if (isComic) {
-        readerBody.innerHTML = '<p>Loading comic...</p>';
         const activeSupabase = window.supabaseClient || supabaseClient;
 
         const { data: pages, error: pagesError } = await activeSupabase
@@ -848,7 +1917,8 @@ async function openReaderForWork(work) {
                     readerBody.style.textAlign = 'center';
 
                     const toolbar = document.createElement('div');
-                    toolbar.style.cssText = 'display:flex; align-items:center; justify-content:center; gap:12px; position:sticky; top:0; z-index:10; padding:8px; background:var(--card-bg, #1e1e1e); border-bottom:1px solid rgba(128,128,128,.35);';
+                    toolbar.className = 'comic-pdf-toolbar';
+                    toolbar.style.cssText = 'display:flex; align-items:center; justify-content:center; gap:12px; padding:8px; background:var(--card-bg, #1e1e1e); border-bottom:1px solid rgba(128,128,128,.35);';
                     const previousButton = document.createElement('button');
                     previousButton.type = 'button';
                     previousButton.textContent = 'Previous';
@@ -857,17 +1927,24 @@ async function openReaderForWork(work) {
                     const nextButton = document.createElement('button');
                     nextButton.type = 'button';
                     nextButton.textContent = 'Next';
-                    toolbar.append(previousButton, pageIndicator, nextButton);
+                    toolbar.append(createComicZoomControls());
+                    toolbar.prepend(previousButton, pageIndicator, nextButton);
                     const canvas = document.createElement('canvas');
                     canvas.setAttribute('aria-label', `${work.title} comic page`);
-                    canvas.style.cssText = 'display:block; width:auto; max-width:100%; height:auto; margin:0 auto 12px; background:#fff; pointer-events:none; position:relative; z-index:0;';
+                    canvas.style.cssText = 'display:block; width:auto; max-width:none; height:auto; background:#fff; pointer-events:none; position:absolute; left:0; top:0; transform-origin:0 0; z-index:0;';
                     const pageStatus = document.createElement('p');
                     pageStatus.setAttribute('role', 'status');
                     const retryButton = document.createElement('button');
                     retryButton.type = 'button';
                     retryButton.textContent = 'Retry page';
                     retryButton.hidden = true;
-                    readerBody.append(toolbar, canvas, pageStatus, retryButton);
+                    const canvasSurface = document.createElement('div');
+                    canvasSurface.className = 'comic-page-surface';
+                    const canvasSpacer = document.createElement('div');
+                    canvasSpacer.className = 'comic-pdf-canvas-spacer';
+                    canvasSurface.appendChild(canvasSpacer);
+                    canvasSpacer.appendChild(canvas);
+                    readerBody.append(toolbar, canvasSurface, pageStatus, retryButton);
 
                     const sidePreviousButton = document.getElementById('page-left-btn');
                     const sideNextButton = document.getElementById('page-right-btn');
@@ -904,7 +1981,16 @@ async function openReaderForWork(work) {
                     }
 
                     const lastPageKey = `r2-comic-last-page:${work.id}`;
-                    let activePageNumber = 1;
+                    let savedLegacyPage = 1;
+                    try {
+                        savedLegacyPage = Number(localStorage.getItem(`r2-comic-last-page:${work.id}`)) || 1;
+                    } catch (error) {
+                        console.warn('Could not restore the previous comic page:', error);
+                    }
+                    let activePageNumber = startingFromBeginning
+                        ? 1
+                        : Math.max(1, Number(resumeAtProgress?.page_number) || savedLegacyPage);
+                    let hasNavigatedComic = false;
                     try {
                         const savedPage = Number(localStorage.getItem(lastPageKey));
                         if (Number.isSafeInteger(savedPage) && savedPage > 0) activePageNumber = savedPage;
@@ -1111,6 +2197,7 @@ async function openReaderForWork(work) {
                             }
                             pdfDocument = loadedDocument;
                             pdfPageCount = loadedDocument.numPages;
+                            currentComicPageCount = loadedDocument.numPages;
                             isLoading = false;
                             return true;
                         } catch (error) {
@@ -1158,8 +2245,12 @@ async function openReaderForWork(work) {
                         const outputScale = Math.min(window.devicePixelRatio || 1, 1.5);
                         targetCanvas.width = Math.floor(viewport.width * outputScale);
                         targetCanvas.height = Math.floor(viewport.height * outputScale);
-                        targetCanvas.style.width = `${Math.floor(viewport.width)}px`;
-                        targetCanvas.style.height = `${Math.floor(viewport.height)}px`;
+                        targetCanvas.dataset.baseWidth = String(Math.floor(viewport.width));
+                        targetCanvas.dataset.baseHeight = String(Math.floor(viewport.height));
+                        targetCanvas.style.width = `${targetCanvas.dataset.baseWidth}px`;
+                        targetCanvas.style.height = `${targetCanvas.dataset.baseHeight}px`;
+                        canvasSpacer.style.width = targetCanvas.style.width;
+                        canvasSpacer.style.height = targetCanvas.style.height;
                         return {
                             viewport,
                             outputScale,
@@ -1186,8 +2277,12 @@ async function openReaderForWork(work) {
                             const scale = Math.min(1, maxWidth / (cachedPage.cssWidth || bitmap.width));
                             canvas.width = bitmap.width;
                             canvas.height = bitmap.height;
-                            canvas.style.width = `${Math.floor((cachedPage.cssWidth || bitmap.width) * scale)}px`;
-                            canvas.style.height = `${Math.floor((cachedPage.cssHeight || bitmap.height) * scale)}px`;
+                            canvas.dataset.baseWidth = String(Math.floor((cachedPage.cssWidth || bitmap.width) * scale));
+                            canvas.dataset.baseHeight = String(Math.floor((cachedPage.cssHeight || bitmap.height) * scale));
+                            canvas.style.width = `${canvas.dataset.baseWidth}px`;
+                            canvas.style.height = `${canvas.dataset.baseHeight}px`;
+                            canvasSpacer.style.width = canvas.style.width;
+                            canvasSpacer.style.height = canvas.style.height;
                             canvas.getContext('2d', { alpha: false }).drawImage(bitmap, 0, 0);
                             return true;
                         } catch (error) {
@@ -1504,6 +2599,7 @@ async function openReaderForWork(work) {
                     activeR2ComicPdfCleanup = cleanupComicPdfReader;
                     async function renderComicPage(pageNumber, retryExpiredUrl = true) {
                         if (!isCurrentOperation()) return;
+                        resetComicZoom();
                         const renderId = ++pageRenderId;
                         const sessionId = openSessionId;
                         bindLoadingTaskToPageRender(renderId);
@@ -1565,6 +2661,12 @@ async function openReaderForWork(work) {
                             } catch (error) {
                                 console.warn('Could not save the last-read comic page:', error);
                             }
+                            if (hasNavigatedComic) {
+                                scheduleReadingProgressSave({
+                                    pageNumber,
+                                    totalPages: pdfDocument.numPages
+                                });
+                            }
                             pageStatus.textContent = `Page ${pageNumber} of ${pdfDocument.numPages}`;
                             shouldPrefetch = true;
                         } catch (error) {
@@ -1604,6 +2706,7 @@ async function openReaderForWork(work) {
                         const pageCount = pdfDocument?.numPages || pdfPageCount;
                         if (navigating || !pageCount || pageNumber < 1 ||
                             pageNumber > pageCount || pageNumber === activePageNumber) return;
+                        hasNavigatedComic = true;
                         navigating = true;
                         updatePageNavigation();
                         try {
@@ -1655,6 +2758,9 @@ async function openReaderForWork(work) {
                         }
                         updatePageNavigation(initialRenderId);
                         await renderComicPage(activePageNumber);
+                        if (!resumeAtProgress && !startingFromBeginning) {
+                            saveInitialReadingProgress(work, activePageNumber, pdfDocument.numPages);
+                        }
                     } catch (error) {
                         if (isCurrentOperation()) {
                             await showPageLoadFailure(error, pageRenderId);
@@ -1675,16 +2781,48 @@ async function openReaderForWork(work) {
         readerBody.style.overflowY = 'auto';
         readerBody.style.maxHeight = '85vh';
         readerBody.style.textAlign = 'center';
-
+        currentComicPageCount = pages.length;
+        const pageToolbar = document.createElement('div');
+        pageToolbar.className = 'comic-page-toolbar';
+        pageToolbar.appendChild(createComicZoomControls());
+        const readerViewport = document.getElementById('noncomic-reader-viewport');
+        if (!readerViewport || readerViewport.parentNode !== readerView) {
+            throw new Error('Comic reader toolbar target is missing from the reader shell.');
+        }
+        readerView.insertBefore(pageToolbar, readerViewport);
         pages.forEach(page => {
+            const surface = document.createElement('div');
+            surface.className = 'comic-page-surface';
+            surface.dataset.comicPageNumber = String(page.page_number);
             const img = document.createElement('img');
             img.src = page.image_url;
-            img.style.width = '100%';
-            img.style.maxWidth = '800px';
-            img.style.height = 'auto';
-            img.style.display = 'block';
-            img.style.margin = '0 auto 16px auto';
-            readerBody.appendChild(img);
+            img.alt = `Comic page ${page.page_number}`;
+            surface.appendChild(img);
+            readerBody.appendChild(surface);
+        });
+        const resumePageIndex = pages.findIndex(page =>
+            Number(page.page_number) === Number(resumeAtProgress?.page_number)
+        );
+        const initialComicPageIndex = startingFromBeginning || !resumeAtProgress
+            ? 0
+            : Math.max(0, resumePageIndex >= 0 ? resumePageIndex : 0);
+        suppressReadingProgressUntil = Date.now() + 500;
+        if (!resumeAtProgress && !startingFromBeginning) {
+            saveInitialReadingProgress(
+                work,
+                Number(pages[initialComicPageIndex]?.page_number) || 1,
+                currentComicPageCount
+            );
+        }
+        requestAnimationFrame(() => {
+            if (openSessionId !== r2ComicReaderSessionId) return;
+            const target = readerBody.querySelectorAll('.comic-page-surface')[initialComicPageIndex];
+            const bodyRect = readerBody.getBoundingClientRect();
+            if (target) {
+                readerBody.scrollLeft = Math.max(0,
+                    target.getBoundingClientRect().left - bodyRect.left + readerBody.scrollLeft);
+            }
+            activeComicZoomSurface();
         });
         return;
     }
@@ -1701,6 +2839,7 @@ async function openReaderForWork(work) {
         .eq('work_id', work.id)
         .order('chapter_number', { ascending: true });
 
+    if (openSessionId !== r2ComicReaderSessionId) return;
     if (error || !chapters || chapters.length === 0) {
         document.getElementById('reader-chapter-title').textContent = 'No Chapters Found';
         readerBody.innerHTML = '<p>No content available yet for this title.</p>';
@@ -1708,8 +2847,25 @@ async function openReaderForWork(work) {
     }
 
     currentWorkChapters = chapters;
-    currentChapterIndex = 0;
+    currentChapterIndex = resumeAtProgress
+        ? Math.max(0, Math.min(chapters.length - 1, Number(resumeAtProgress.chapter_index) || 0))
+        : 0;
     renderCurrentChapter();
+    if (!resumeAtProgress && !startingFromBeginning) {
+        saveInitialReadingProgress(work, 1);
+    }
+    const savedPage = resumeAtProgress ? Math.max(1, Number(resumeAtProgress.page_number) || 1) : 1;
+    suppressReadingProgressUntil = Date.now() + 500;
+    requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+            if (openSessionId !== r2ComicReaderSessionId) return;
+            if (currentReadingLayout === 'horizontal') {
+                measureNonComicHorizontalLayout(0, savedPage - 1);
+            } else {
+                readerBody.scrollTop = Math.max(0, (savedPage - 1) * Math.max(1, readerBody.clientHeight));
+            }
+        });
+    });
 }
 
 function getUnitLabel(workCategory, isPlural = false) {
@@ -1867,6 +3023,7 @@ function renderCurrentChapter() {
     applyReaderPreferences();
 
     readerBody.scrollLeft = 0;
+    readerBody.scrollTop = 0;
     requestAnimationFrame(() => {
         readerBody.style.scrollBehavior = '';
     });
@@ -1875,6 +3032,18 @@ function renderCurrentChapter() {
     const nextBtn = document.getElementById('next-chapter-btn');
     if (prevBtn) prevBtn.style.display = currentChapterIndex > 0 ? 'inline-block' : 'none';
     if (nextBtn) nextBtn.style.display = currentChapterIndex < currentWorkChapters.length - 1 ? 'inline-block' : 'none';
+    if (!currentReaderIsComic && currentReadingLayout === 'horizontal') {
+        nonComicHorizontalPageIndex = 0;
+        measureNonComicHorizontalLayout(0, 0);
+    }
+
+    if (chapter?.work_id) {
+        const changedChapter = lastRenderedProgressWorkId === chapter.work_id &&
+            lastRenderedProgressChapterIndex !== currentChapterIndex;
+        lastRenderedProgressWorkId = chapter.work_id;
+        lastRenderedProgressChapterIndex = currentChapterIndex;
+        if (changedChapter) scheduleReadingProgressSave({ pageNumber: 1, totalPages: 1 });
+    }
 }
 
 const LEIPZIG_TAGS = {
@@ -2206,7 +3375,14 @@ categoryBtns.forEach((btn) => {
 });
 
 function showCatalog() {
+    void flushReadingProgress();
+    void refreshResumeReadingButton();
     invalidateR2ComicReaderSession();
+    exitReaderFullScreen();
+    clearNonComicPageFlip();
+    resetComicZoom();
+    currentReaderIsComic = false;
+    currentComicPageCount = 0;
     readerView.classList.add('hidden');
     catalogView.classList.remove('hidden');
     document.querySelector('header')?.classList.remove('hidden');
@@ -2231,6 +3407,11 @@ function syncThemeToggleButtons() {
         if (label) label.textContent = isDarkMode ? 'Light' : 'Dark';
         readerThemeToggleBtn.setAttribute('aria-label', isDarkMode ? 'Switch to light mode' : 'Switch to dark mode');
         readerThemeToggleBtn.title = isDarkMode ? 'Switch to light mode' : 'Switch to dark mode';
+    }
+    const fullscreenThemeButton = document.getElementById('fullscreen-theme-toggle');
+    if (fullscreenThemeButton) {
+        fullscreenThemeButton.textContent = isDarkMode ? 'Light' : 'Dark';
+        fullscreenThemeButton.setAttribute('aria-label', isDarkMode ? 'Switch to light mode' : 'Switch to dark mode');
     }
 }
 
@@ -2277,6 +3458,8 @@ fontDecreaseBtn.addEventListener('click', () => {
 function updateFontSize() {
     document.documentElement.style.setProperty('--font-size-reader', `${currentFontSize}px`);
     if (fontSizeLabel) fontSizeLabel.textContent = `${currentFontSize}px`;
+    const fullscreenFontLabel = document.getElementById('fullscreen-font-label');
+    if (fullscreenFontLabel) fullscreenFontLabel.textContent = `${currentFontSize}px`;
 
     // Apply font size directly to reader body and text elements
     const readerBody = document.getElementById('reader-body');
@@ -2286,42 +3469,67 @@ function updateFontSize() {
             el.style.fontSize = `${currentFontSize}px`;
         });
     }
+    reflowNonComicReader();
 }
 
 fetchWorks('all');
 hideGrammarSubfieldFilters();
+void refreshResumeReadingButton();
 
-const lastReadWork = localStorage.getItem('lastReadWork');
-const lastReadChapter = localStorage.getItem('lastReadChapterIndex');
+function turnNonComicHorizontalPage(direction) {
+    if (currentReaderIsComic || currentReadingLayout !== 'horizontal') return;
+    const body = document.getElementById('reader-body');
+    if (!body || body.clientWidth <= 0 || nonComicHorizontalPageCount < 1) return;
 
-if (lastReadWork !== null && lastReadChapter !== null) {
-    const catalogView = document.getElementById('catalog-view');
-
-    const resumeBanner = document.createElement('div');
-    resumeBanner.className = 'resume-banner';
-    resumeBanner.innerHTML = `<strong>Welcome back!</strong> Click here to continue reading where you left off.`;
-
-    resumeBanner.addEventListener('click', async () => {
-        resumeBanner.innerHTML = 'Loading your book...';
-
-        const { data: work } = await supabaseClient
-            .from('works')
-            .select('*, profiles!author_id(paystack_subaccount_code, payout_region, intl_payout_details)')
-            .eq('id', lastReadWork)
-            .single();
-
-        if (work) {
-            await openReaderForWork(work);
-
-            currentChapterIndex = parseInt(lastReadChapter, 10);
-
-            renderCurrentChapter();
-
-            document.getElementById('reader-body').scrollTop = 0;
+    if (horizontalPageTurnLocked) {
+        clearTimeout(horizontalPageTurnTimer);
+        horizontalPageTurnTimer = null;
+        const activeOverlay = document.getElementById('reader-page-flip-overlay');
+        if (activeOverlay) {
+            activeOverlay.classList.remove('flip-forward', 'flip-backward');
+            activeOverlay.hidden = true;
         }
-    });
+        body.style.transition = 'none';
+        void body.offsetWidth;
+        body.style.transition = '';
+        horizontalPageTurnLocked = false;
+    }
 
-    catalogView.prepend(resumeBanner);
+    const targetPage = nonComicHorizontalPageIndex + direction;
+    if (targetPage < 0 && currentChapterIndex <= 0) return;
+    if (targetPage >= nonComicHorizontalPageCount && direction > 0 &&
+        currentChapterIndex >= currentWorkChapters.length - 1) return;
+
+    horizontalPageTurnLocked = true;
+    const flipOverlay = document.getElementById('reader-page-flip-overlay');
+    if (flipOverlay) {
+        flipOverlay.hidden = false;
+        flipOverlay.classList.remove('flip-forward', 'flip-backward');
+        void flipOverlay.offsetWidth;
+        flipOverlay.classList.add(direction > 0 ? 'flip-forward' : 'flip-backward');
+    }
+
+    if (targetPage >= nonComicHorizontalPageCount) {
+        document.getElementById('next-chapter-btn')?.click();
+    } else if (targetPage < 0) {
+        currentChapterIndex--;
+        renderCurrentChapter();
+    } else {
+        setNonComicHorizontalPage(targetPage, true);
+        scheduleReadingProgressSave({
+            pageNumber: targetPage + 1,
+            totalPages: nonComicHorizontalPageCount
+        });
+    }
+
+    horizontalPageTurnTimer = setTimeout(() => {
+        if (flipOverlay) {
+            flipOverlay.classList.remove('flip-forward', 'flip-backward');
+            flipOverlay.hidden = true;
+        }
+        horizontalPageTurnTimer = null;
+        horizontalPageTurnLocked = false;
+    }, 280);
 }
 
 document.getElementById('page-right-btn')?.addEventListener('click', () => {
@@ -2332,12 +3540,20 @@ document.getElementById('page-right-btn')?.addEventListener('click', () => {
     const readerBody = document.getElementById('reader-body');
     if (!readerBody) return;
 
-    const maxScroll = readerBody.scrollWidth - readerBody.clientWidth;
-
-    if (readerBody.scrollLeft >= maxScroll - 30) {
-        document.getElementById('next-chapter-btn')?.click();
+    if (currentReaderIsComic) {
+        if (comicZoomScale > 1) resetComicZoom();
+        const maxScroll = readerBody.scrollWidth - readerBody.clientWidth;
+        if (readerBody.scrollLeft >= maxScroll - 30) return;
+        readerBody.scrollBy({ left: readerBody.clientWidth + 20, behavior: 'smooth' });
+    } else if (currentReadingLayout === 'horizontal') {
+        turnNonComicHorizontalPage(1);
     } else {
-        readerBody.scrollBy({ left: readerBody.clientWidth + 40, behavior: 'smooth' });
+        const maxScroll = readerBody.scrollHeight - readerBody.clientHeight;
+        if (readerBody.scrollTop >= maxScroll - 30) {
+            document.getElementById('next-chapter-btn')?.click();
+        } else {
+            readerBody.scrollBy({ top: readerBody.clientHeight * 0.9, behavior: 'smooth' });
+        }
     }
 });
 
@@ -2349,66 +3565,200 @@ document.getElementById('page-left-btn')?.addEventListener('click', () => {
     const readerBody = document.getElementById('reader-body');
     if (!readerBody) return;
 
-    if (readerBody.scrollLeft <= 30) {
+    if (currentReaderIsComic) {
+        if (comicZoomScale > 1) resetComicZoom();
+        if (readerBody.scrollLeft > 30) {
+            readerBody.scrollBy({ left: -(readerBody.clientWidth + 20), behavior: 'smooth' });
+        }
+        return;
+    } else if (currentReadingLayout === 'horizontal') {
+        turnNonComicHorizontalPage(-1);
+    } else if (readerBody.scrollTop <= 30) {
         if (typeof currentChapterIndex !== 'undefined' && currentChapterIndex > 0) {
             currentChapterIndex--;
             renderCurrentChapter();
-            setTimeout(() => {
-                readerBody.scrollLeft = readerBody.scrollWidth;
-            }, 50);
         }
     } else {
-        readerBody.scrollBy({ left: -(readerBody.clientWidth + 40), behavior: 'smooth' });
+        readerBody.scrollBy({ top: -(readerBody.clientHeight * 0.9), behavior: 'smooth' });
     }
 });
 
+document.addEventListener('keydown', event => {
+    if (readerView.classList.contains('hidden') || event.altKey || event.ctrlKey || event.metaKey ||
+        event.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        event.preventDefault();
+        document.getElementById(event.key === 'ArrowRight' ? 'page-right-btn' : 'page-left-btn')?.click();
+    }
+});
 
 let touchStartX = 0;
+let touchStartY = 0;
 let touchEndX = 0;
+let touchEndY = 0;
+let touchStartIgnored = false;
 
 const readerContainer = document.getElementById('reader-body');
+const readerViewport = document.getElementById('noncomic-reader-viewport');
+
+readerViewport?.addEventListener('wheel', event => {
+    if (currentReaderIsComic || currentReadingLayout !== 'horizontal' ||
+        !readerView.classList.contains('non-comic-horizontal-mode') ||
+        readerView.classList.contains('hidden')) return;
+
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], .modal-overlay, .gleanword-modal-overlay')) return;
+    let ancestor = target;
+    while (ancestor && ancestor !== readerViewport) {
+        const style = getComputedStyle(ancestor);
+        const scrollsHorizontally = /(auto|scroll)/.test(style.overflowX) &&
+            ancestor.scrollWidth > ancestor.clientWidth;
+        const scrollsVertically = /(auto|scroll)/.test(style.overflowY) &&
+            ancestor.scrollHeight > ancestor.clientHeight;
+        if (scrollsHorizontally || scrollsVertically) return;
+        ancestor = ancestor.parentElement;
+    }
+
+    handleDiscreteHorizontalWheel(event, turnNonComicHorizontalPage);
+}, { passive: false });
+
+function turnComicPageByWheel(direction) {
+    if (activeR2ComicPdfNavigate) {
+        void activeR2ComicPdfNavigate(direction);
+        return;
+    }
+    const body = document.getElementById('reader-body');
+    if (!body) return;
+    const maxScroll = body.scrollWidth - body.clientWidth;
+    if (direction > 0 && body.scrollLeft >= maxScroll - 30) return;
+    if (direction < 0 && body.scrollLeft <= 30) return;
+    resetComicZoom();
+    body.scrollBy({
+        left: direction * (body.clientWidth + 20),
+        behavior: 'smooth'
+    });
+}
+
+readerContainer?.addEventListener('wheel', event => {
+    if (!currentReaderIsComic || comicZoomScale > 1 ||
+        readerView.classList.contains('hidden')) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('button, input, textarea, select, [contenteditable="true"], [role="dialog"]')) return;
+    handleDiscreteHorizontalWheel(event, turnComicPageByWheel);
+}, { passive: false });
 
 if (readerContainer) {
     readerContainer.addEventListener('touchstart', (e) => {
-        touchStartX = e.changedTouches[0].screenX;
+        const touch = e.changedTouches[0];
+        if (!touch) return;
+        touchStartIgnored = !currentReaderIsComic && currentReadingLayout === 'horizontal' &&
+            Boolean(e.target.closest('button, a, input, select, textarea, [contenteditable="true"]'));
+        touchStartX = touch.screenX;
+        touchStartY = touch.screenY;
     }, { passive: true });
 
     readerContainer.addEventListener('touchend', (e) => {
-        touchEndX = e.changedTouches[0].screenX;
+        const touch = e.changedTouches[0];
+        if (!touch) return;
+        if (!currentReaderIsComic && currentReadingLayout === 'horizontal') return;
+        touchEndX = touch.screenX;
+        touchEndY = touch.screenY;
+        if (touchStartIgnored) {
+            touchStartIgnored = false;
+            return;
+        }
         handleSwipeGesture();
     }, { passive: true });
 }
 
+readerViewport?.addEventListener('touchstart', event => {
+    if (currentReaderIsComic || currentReadingLayout !== 'horizontal') return;
+    const touch = event.changedTouches[0];
+    if (!touch) return;
+    touchStartIgnored = event.touches.length !== 1 ||
+        Boolean(event.target.closest('button, a, input, select, textarea, [contenteditable="true"]'));
+    touchStartX = touch.screenX;
+    touchStartY = touch.screenY;
+}, { passive: true });
+
+readerViewport?.addEventListener('touchend', event => {
+    if (currentReaderIsComic || currentReadingLayout !== 'horizontal') return;
+    const touch = event.changedTouches[0];
+    if (!touch) return;
+    touchEndX = touch.screenX;
+    touchEndY = touch.screenY;
+    if (touchStartIgnored) {
+        touchStartIgnored = false;
+        return;
+    }
+    handleSwipeGesture();
+}, { passive: true });
+
+readerViewport?.addEventListener('click', event => {
+    if (currentReaderIsComic || currentReadingLayout !== 'horizontal' ||
+        event.target.closest('button, a, input, select, textarea, [contenteditable="true"]') ||
+        window.getSelection()?.toString()) return;
+    const bounds = readerViewport.getBoundingClientRect();
+    const relativeX = event.clientX - bounds.left;
+    if (relativeX <= bounds.width * 0.16) turnNonComicHorizontalPage(-1);
+    else if (relativeX >= bounds.width * 0.84) turnNonComicHorizontalPage(1);
+});
+
 function handleSwipeGesture() {
+    if (comicZoomGestureOccurred) return;
+    if (currentReaderIsComic && comicZoomScale > 1) return;
     const swipeDistanceX = touchEndX - touchStartX;
     const readerBody = document.getElementById('reader-body');
     if (!readerBody) return;
+
+    if (!currentReaderIsComic && currentReadingLayout === 'horizontal') {
+        const swipeDistanceY = touchEndY - touchStartY;
+        const viewportWidth = readerViewport?.clientWidth || window.innerWidth;
+        const threshold = Math.max(40, viewportWidth * 0.15);
+        if (Math.abs(swipeDistanceX) < threshold ||
+            Math.abs(swipeDistanceX) <= Math.abs(swipeDistanceY) * 1.2) return;
+        turnNonComicHorizontalPage(swipeDistanceX < 0 ? 1 : -1);
+        return;
+    }
 
     if (Math.abs(swipeDistanceX) > 40) {
         if (activeR2ComicPdfNavigate) {
             void activeR2ComicPdfNavigate(swipeDistanceX < 0 ? 1 : -1);
             return;
         }
-        const maxScroll = readerBody.scrollWidth - readerBody.clientWidth;
-        const currentScroll = readerBody.scrollLeft;
-
+        if (currentReaderIsComic) {
+            const maxScroll = readerBody.scrollWidth - readerBody.clientWidth;
+            const currentScroll = readerBody.scrollLeft;
+            resetComicZoom();
+            if (swipeDistanceX < 0) {
+                if (currentScroll < maxScroll - 30) {
+                    readerBody.scrollBy({ left: readerBody.clientWidth + 20, behavior: 'smooth' });
+                }
+            } else {
+                readerBody.scrollBy({ left: -(readerBody.clientWidth + 20), behavior: 'smooth' });
+            }
+            return;
+        }
+        if (currentReadingLayout === 'horizontal') {
+            turnNonComicHorizontalPage(swipeDistanceX < 0 ? 1 : -1);
+            return;
+        }
+        const maxScroll = readerBody.scrollHeight - readerBody.clientHeight;
+        const currentScroll = readerBody.scrollTop;
         if (swipeDistanceX < 0) {
             if (currentScroll >= maxScroll - 30) {
                 document.getElementById('next-chapter-btn')?.click();
             } else {
-                readerBody.scrollBy({ left: readerBody.clientWidth + 40, behavior: 'smooth' });
+                readerBody.scrollBy({ top: readerBody.clientHeight * 0.9, behavior: 'smooth' });
             }
         } else if (swipeDistanceX > 0) {
             if (currentScroll <= 30) {
                 if (typeof currentChapterIndex !== 'undefined' && currentChapterIndex > 0) {
                     currentChapterIndex--;
                     renderCurrentChapter();
-                    setTimeout(() => {
-                        readerBody.scrollLeft = readerBody.scrollWidth;
-                    }, 50);
                 }
             } else {
-                readerBody.scrollBy({ left: -(readerBody.clientWidth + 40), behavior: 'smooth' });
+                readerBody.scrollBy({ top: -(readerBody.clientHeight * 0.9), behavior: 'smooth' });
             }
         }
     }
@@ -2420,6 +3770,7 @@ const comicUploadBox = document.getElementById('comicUploadContainer');
 const textContentInput = document.getElementById('modal-corpus-content');
 const documentImportInput = document.getElementById('documentImportFileInput');
 const largeUploadWarning = document.getElementById('large-upload-warning');
+const largeUploadAcknowledgment = document.getElementById('large-upload-acknowledgment');
 const LARGE_BOOK_UPLOAD_THRESHOLD_BYTES = 45 * 1024 * 1024;
 const MAX_BOOK_UPLOAD_BYTES = 150 * 1024 * 1024;
 const documentUploadProgress = document.getElementById('document-upload-progress');
@@ -2470,7 +3821,12 @@ document.addEventListener('keydown', event => {
 function updateLargeUploadWarning() {
     if (!largeUploadWarning) return;
     const file = documentImportInput?.files?.[0];
-    largeUploadWarning.hidden = !file || file.size <= LARGE_BOOK_UPLOAD_THRESHOLD_BYTES;
+    const isLargeUpload = Boolean(file && file.size > LARGE_BOOK_UPLOAD_THRESHOLD_BYTES);
+    largeUploadWarning.hidden = !isLargeUpload;
+    if (largeUploadAcknowledgment) {
+        largeUploadAcknowledgment.required = isLargeUpload;
+        if (!isLargeUpload) largeUploadAcknowledgment.checked = false;
+    }
 }
 
 function setDocumentUploadProgress(loaded, total, visible = true) {
@@ -2534,6 +3890,7 @@ function toggleCorpusInputFields() {
 categorySelect.addEventListener('change', toggleCorpusInputFields);
 documentImportInput?.addEventListener('change', () => {
     const file = documentImportInput.files?.[0];
+    if (largeUploadAcknowledgment) largeUploadAcknowledgment.checked = false;
     if (file && file.size > MAX_BOOK_UPLOAD_BYTES) {
         alert('The selected document exceeds the 150 MiB limit.');
         documentImportInput.value = '';
@@ -3041,6 +4398,8 @@ document.addEventListener('touchstart', (e) => {
 
 document.addEventListener('touchend', (e) => {
     const edgeEndX = e.changedTouches[0].clientX;
+    if (!readerView.classList.contains('hidden') &&
+        !currentReaderIsComic && currentReadingLayout === 'horizontal') return;
     if (edgeStartX < 30 && edgeEndX - edgeStartX > 60) {
         openDrawer();
     }
@@ -3130,6 +4489,7 @@ function renderSignOutButton(isSignedIn) {
 
 async function handleSignOut() {
     if (confirm("Are you sure you want to sign out?")) {
+        await flushReadingProgress(true);
         await invalidateR2ComicReaderSession().cleanupPromise;
         clearR2ComicSignedUrlCache();
         try {
@@ -3261,6 +4621,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
 
         if (documentFile && documentFile.size > LARGE_BOOK_UPLOAD_THRESHOLD_BYTES) {
+            if (!largeUploadAcknowledgment?.checked) {
+                largeUploadAcknowledgment?.focus();
+                return alert('Confirm that you understand the slow loading and data-use impact before submitting this file.');
+            }
             const confirmed = await confirmLargeUpload();
             if (!confirmed) return;
         }
@@ -3784,6 +5148,9 @@ async function verifyOtpCode(userEmail, token) {
 supabaseClient.auth.onAuthStateChange(async (event, session) => {
     if (['INITIAL_SESSION', 'SIGNED_IN', 'USER_UPDATED', 'SIGNED_OUT'].includes(event)) {
         renderSavedBookState(session?.user);
+        window.setTimeout(() => {
+            void refreshResumeReadingButton();
+        }, 0);
     }
 
     if ((event === 'SIGNED_IN' || event === 'INITIAL_SESSION') && session) {
@@ -5317,12 +6684,24 @@ function applyReaderPreferences() {
 
 function showReaderPreferencesModal() {
     const modalHtml = `
-    <div id="preferences-modal" style="position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.75); display:flex; align-items:center; justify-content:center; z-index:9999; padding:20px;">
+    <div id="preferences-modal" style="position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.75); display:flex; align-items:center; justify-content:center; z-index:1000005; padding:20px;">
       <div style="background:#1e1e2e; color:#fff; padding:24px; border-radius:16px; max-width:400px; width:100%; box-shadow:0 10px 30px rgba(0,0,0,0.5); border:1px solid #333;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; border-bottom:1px solid #333; padding-bottom:10px;">
           <h3 style="margin:0; font-size:18px;">⚙️ Reader Preferences</h3>
           <button onclick="document.getElementById('preferences-modal').remove()" style="background:transparent; border:none; color:#fff; font-size:18px; cursor:pointer;">✕</button>
         </div>
+
+        <fieldset id="pref-reading-layout-group" style="margin:0 0 20px; padding:12px; border:1px solid #444; border-radius:8px;" ${currentReaderIsComic ? 'hidden disabled' : ''}>
+          <legend style="padding:0 6px; color:#aaa; font-size:14px;">Reading Layout</legend>
+          <label style="display:flex; align-items:center; gap:8px; margin:6px 0; cursor:pointer;">
+            <input type="radio" name="pref-reading-layout" value="horizontal" ${currentReadingLayout === 'horizontal' ? 'checked' : ''} />
+            Horizontal (Page Flip)
+          </label>
+          <label style="display:flex; align-items:center; gap:8px; margin:6px 0; cursor:pointer;">
+            <input type="radio" name="pref-reading-layout" value="vertical" ${currentReadingLayout === 'vertical' ? 'checked' : ''} />
+            Vertical (Scroll)
+          </label>
+        </fieldset>
 
         <!-- Font Size Controls -->
         <div style="margin-bottom:20px;">
@@ -5378,12 +6757,21 @@ function showReaderPreferencesModal() {
         currentFontFamily = e.target.value;
         localStorage.setItem('gleanword_font_family', currentFontFamily);
         applyReaderPreferences();
+        reflowNonComicReader();
     });
 
     document.getElementById('pref-line-height').addEventListener('change', (e) => {
         currentLineHeight = e.target.value;
         localStorage.setItem('gleanword_line_height', currentLineHeight);
         applyReaderPreferences();
+        reflowNonComicReader();
+    });
+
+    document.querySelectorAll('input[name="pref-reading-layout"]').forEach(input => {
+        input.addEventListener('change', event => {
+            if (currentReaderIsComic || !event.target.checked) return;
+            setNonComicReadingLayout(event.target.value);
+        });
     });
 }
 
@@ -5395,6 +6783,9 @@ if (readerPrefBtn) {
         showReaderPreferencesModal();
     });
 }
+
+document.getElementById('reader-preferences-btn')?.addEventListener('click', showReaderPreferencesModal);
+document.getElementById('fullscreen-preferences-btn')?.addEventListener('click', showReaderPreferencesModal);
 
 applyReaderPreferences();
 

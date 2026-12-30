@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>GleanWord - Novels, Poetry & Grammar</title>
-  <link rel="stylesheet" href="novel.css?v=14">
+  <link rel="stylesheet" href="novel.css?v=82">
   <link rel="manifest" href="manifest.json" />
 </head>
 
@@ -36,37 +36,44 @@
   </main>
 
   <main id="reader-view" class="container hidden">
-    <div class="reader-toolbar">
-      <button id="back-to-catalog" class="btn-secondary">← Catalog</button>
-      <div class="font-controls">
-        <button id="font-decrease" class="btn-sm">A-</button>
-        <span id="font-size-label">18px</span>
-        <button id="font-increase" class="btn-sm">A+</button>
+    <div class="reader-top-chrome">
+      <div class="reader-toolbar">
+        <button id="back-to-catalog" class="btn-secondary">← Catalog</button>
+        <div class="font-controls">
+          <button id="font-decrease" class="btn-sm">A-</button>
+          <span id="font-size-label">18px</span>
+          <button id="font-increase" class="btn-sm">A+</button>
+        </div>
+      </div>
+
+      <div class="reader-header">
+        <h1 id="reader-book-title">Book Title</h1>
+        <p id="reader-section-title"
+          style="text-transform: uppercase; letter-spacing: 2px; color: gray; margin: 5px 0; font-weight: bold;"></p>
+        <h2 id="reader-chapter-title">Chapter 1</h2>
+      </div>
+
+      <div class="chapter-nav" style="margin: 15px 0;">
+        <button id="prev-chapter-btn" class="btn-secondary">← Previous Chapter</button>
+        <button id="next-chapter-btn" class="btn-secondary">Next Chapter →</button>
       </div>
     </div>
 
-    <div class="reader-header">
-      <h1 id="reader-book-title">Book Title</h1>
-      <p id="reader-section-title"
-        style="text-transform: uppercase; letter-spacing: 2px; color: gray; margin: 5px 0; font-weight: bold;"></p>
-      <h2 id="reader-chapter-title">Chapter 1</h2>
+    <div id="noncomic-reader-viewport" class="noncomic-reader-viewport">
+      <div id="noncomic-reader-clip-frame" class="noncomic-reader-clip-frame">
+        <article class="reader-body" id="reader-body">
+          <p>Night fell gently over the quiet town, casting long shadows across the cobbled streets...</p>
+          <p>The wind carried a faint whisper, continuous and steady, as if telling a secret to anyone willing to stop and
+            listen.</p>
+        </article>
+      </div>
     </div>
-
-    <div class="chapter-nav" style="margin: 15px 0;">
-      <button id="prev-chapter-btn" class="btn-secondary">← Previous Chapter</button>
-      <button id="next-chapter-btn" class="btn-secondary">Next Chapter →</button>
-    </div>
-
-    <article class="reader-body" id="reader-body">
-      <p>Night fell gently over the quiet town, casting long shadows across the cobbled streets...</p>
-      <p>The wind carried a faint whisper, continuous and steady, as if telling a secret to anyone willing to stop and
-        listen.</p>
-    </article>
+    <div id="reader-page-flip-overlay" class="reader-page-flip-overlay" aria-hidden="true" hidden></div>
 
     <!-- Page Flipping Navigation -->
     <div class="page-nav" style="display: flex; justify-content: space-between; margin-top: 15px; margin-bottom: 25px;">
-      <button id="page-left-btn" class="btn-secondary">&larr; Page Left</button>
-      <button id="page-right-btn" class="btn-secondary">Page Right &rarr;</button>
+      <button id="page-left-btn" class="btn-secondary">← Prev</button>
+      <button id="page-right-btn" class="btn-secondary">Next →</button>
     </div>
 
     <div id="paywall-banner" class="paywall-overlay hidden">
@@ -148,7 +155,7 @@
     </div>
   </div>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script type="module" src="novel.js?v=79"></script>
+  <script type="module" src="novel.js?v=90"></script>
 </body>
 
 </html>
