@@ -17,7 +17,9 @@ const BACKEND_API_BASE_URL = isLocalDevelopment
     ? 'http://localhost:3000/api'
     : 'https://gleanword.onrender.com/api';
 let activeR2ComicPdfCleanup = null;
+let activeR2ComicPdfCleanupPromise = Promise.resolve();
 let activeR2ComicPdfNavigate = null;
+let r2ComicReaderSessionId = 0;
 const R2_COMIC_URL_CACHE_PREFIX = 'r2-comic-pdf-url:';
 const R2_COMIC_PAGE_DB_NAME = 'gleanword-r2-comic-pages';
 const R2_COMIC_PAGE_STORE_NAME = 'pages';
@@ -35,6 +37,7 @@ function openR2ComicPageDb() {
             request.onerror = () => reject(request.error || new Error('Could not open the comic page cache.'));
         });
     }
+
     return r2ComicPageDbPromise;
 }
 
@@ -105,6 +108,21 @@ function clearR2ComicSignedUrlCache() {
     } catch (error) {
         console.error('Could not clear the cached comic PDF URLs:', error);
     }
+}
+
+function invalidateR2ComicReaderSession() {
+    const sessionId = ++r2ComicReaderSessionId;
+    const cleanup = activeR2ComicPdfCleanup;
+    activeR2ComicPdfCleanup = null;
+    activeR2ComicPdfNavigate = null;
+    if (cleanup) {
+        activeR2ComicPdfCleanupPromise = Promise.resolve()
+            .then(() => cleanup())
+            .catch(error => {
+                console.error('Could not release the active R2 comic PDF reader:', error);
+            });
+    }
+    return { sessionId, cleanupPromise: activeR2ComicPdfCleanupPromise };
 }
 
 function canvasToR2ComicPageBlob(canvas) {
@@ -765,11 +783,9 @@ document.getElementById('download-original-book-btn')?.addEventListener('click',
 });
 
 async function openReaderForWork(work) {
-    if (activeR2ComicPdfCleanup) {
-        await activeR2ComicPdfCleanup();
-        activeR2ComicPdfCleanup = null;
-    }
-    activeR2ComicPdfNavigate = null;
+    const { sessionId: openSessionId, cleanupPromise } = invalidateR2ComicReaderSession();
+    await cleanupPromise;
+    if (openSessionId !== r2ComicReaderSessionId) return;
     window.currentwork = work;
     const downloadOriginalButton = document.getElementById('download-original-book-btn');
     if (downloadOriginalButton) downloadOriginalButton.hidden = !work.source_file_path;
@@ -821,6 +837,7 @@ async function openReaderForWork(work) {
             .eq('book_id', work.id)
             .order('page_number', { ascending: true });
 
+        if (openSessionId !== r2ComicReaderSessionId) return;
         if (pagesError || !pages?.length) {
             if (!pagesError && work.source_file_provider === 'r2' && work.source_file_type === 'pdf') {
                 try {
@@ -894,27 +911,85 @@ async function openReaderForWork(work) {
                     } catch (error) {
                         console.warn('Could not restore the last-read comic page:', error);
                     }
+                    let pageRenderId = 0;
                     let pdfDocument;
                     let pdfLoadingTask;
+                    let pdfjs;
+                    let pdfPageCount = 0;
+                    let loadingTaskPageRenderId = pageRenderId;
                     let renderTask;
                     let navigating = false;
                     let disposed = false;
                     let prefetchJob = null;
+                    let renderedPageNumber = null;
+                    let isLoading = true;
+                    let isRendering = false;
+                    let isPrefetching = false;
+                    let pageLoadFailed = false;
+                    let lastLoadedBytes = 0;
+                    const progressWatchers = new Set();
+                    const activeFetchControllers = new Set();
                     const sessionUrlKey = `${R2_COMIC_URL_CACHE_PREFIX}${work.id}`;
-                    const pageRequestTimeoutMs = 45 * 1000;
+                    const stallTimeoutMs = 60 * 1000;
 
-                    function waitForPageRequest(promise) {
-                        let timeoutId;
-                        return Promise.race([
-                            promise,
-                            new Promise((resolve, reject) => {
+                    function isCurrentOperation(expectedPageRenderId = pageRenderId) {
+                        return !disposed &&
+                            openSessionId === r2ComicReaderSessionId &&
+                            expectedPageRenderId === pageRenderId;
+                    }
+
+                    function receivedMegabytes(bytes) {
+                        return `${(bytes / (1024 * 1024)).toFixed(1)} MB received`;
+                    }
+
+                    function clearComicCanvas() {
+                        canvas.width = 0;
+                        canvas.height = 0;
+                    }
+
+                    function waitForPdfOperation(promise, expectedPageRenderId, operation) {
+                        return new Promise((resolve, reject) => {
+                            let settled = false;
+                            let timeoutId;
+                            const finish = (callback, value) => {
+                                if (settled) return;
+                                settled = true;
+                                clearTimeout(timeoutId);
+                                progressWatchers.delete(resetStallTimer);
+                                callback(value);
+                            };
+                            const resetStallTimer = () => {
+                                if (settled || !isCurrentOperation(expectedPageRenderId)) return;
+                                clearTimeout(timeoutId);
                                 timeoutId = setTimeout(() => {
-                                    const error = new Error('The comic page request timed out.');
-                                    error.code = 'R2_COMIC_PAGE_TIMEOUT';
-                                    reject(error);
-                                }, pageRequestTimeoutMs);
-                            })
-                        ]).finally(() => clearTimeout(timeoutId));
+                                    const error = new Error(
+                                        `The comic PDF ${operation} stalled for 60 seconds without receiving bytes.`
+                                    );
+                                    error.code = 'R2_COMIC_STALL_TIMEOUT';
+                                    finish(reject, error);
+                                }, stallTimeoutMs);
+                            };
+                            resetStallTimer();
+                            progressWatchers.add(resetStallTimer);
+                            Promise.resolve(promise).then(
+                                value => finish(resolve, value),
+                                error => finish(reject, error)
+                            );
+                        });
+                    }
+
+                    function bindLoadingTaskToPageRender(expectedPageRenderId) {
+                        loadingTaskPageRenderId = expectedPageRenderId;
+                    }
+
+                    async function ensurePdfJs(expectedPageRenderId) {
+                        if (!isCurrentOperation(expectedPageRenderId)) return false;
+                        if (!pdfjs) {
+                            pdfjs = await import(`${backendOrigin}/pdfjs/pdf.mjs`);
+                            if (!isCurrentOperation(expectedPageRenderId)) return false;
+                            pdfjs.GlobalWorkerOptions.workerSrc = `${backendOrigin}/pdfjs/pdf.worker.mjs`;
+                        }
+                        return true;
                     }
 
                     function isExpiredSignedUrlError(error) {
@@ -923,7 +998,11 @@ async function openReaderForWork(work) {
                             /\b403\b/.test(String(error?.message || ''));
                     }
 
-                    async function getSignedComicPdfUrl(forceRefresh = false) {
+                    async function getSignedComicPdfUrl(
+                        forceRefresh = false,
+                        expectedPageRenderId = pageRenderId
+                    ) {
+                        if (!isCurrentOperation(expectedPageRenderId)) return null;
                         if (!forceRefresh) {
                             try {
                                 const cached = JSON.parse(sessionStorage.getItem(sessionUrlKey) || 'null');
@@ -946,53 +1025,128 @@ async function openReaderForWork(work) {
                         if (!session?.access_token) {
                             throw new Error('Sign in to view this comic PDF.');
                         }
-                        const response = await fetch(
-                            `${BACKEND_API_BASE_URL}/works/${encodeURIComponent(work.id)}/comic-pdf-view`,
-                            { headers: { Authorization: `Bearer ${session.access_token}` } }
-                        );
-                        const { viewUrl, expiresIn } = await readBackendApiResponse(response, 'Prepare comic PDF');
+                        if (!isCurrentOperation(expectedPageRenderId)) return null;
+                        const controller = new AbortController();
+                        activeFetchControllers.add(controller);
+                        const requestTimeoutId = setTimeout(() => controller.abort(), stallTimeoutMs);
                         try {
-                            sessionStorage.setItem(sessionUrlKey, JSON.stringify({
-                                url: viewUrl,
-                                expiresAt: Date.now() + expiresIn * 1000
-                            }));
-                        } catch (error) {
-                            console.warn('Could not cache the comic PDF URL for this session:', error);
+                            const response = await fetch(
+                                `${BACKEND_API_BASE_URL}/works/${encodeURIComponent(work.id)}/comic-pdf-view`,
+                                {
+                                    headers: { Authorization: `Bearer ${session.access_token}` },
+                                    signal: controller.signal
+                                }
+                            );
+                            if (!isCurrentOperation(expectedPageRenderId)) return null;
+                            const { viewUrl, expiresIn } = await readBackendApiResponse(
+                                response,
+                                'Prepare comic PDF'
+                            );
+                            if (!isCurrentOperation(expectedPageRenderId)) return null;
+                            try {
+                                sessionStorage.setItem(sessionUrlKey, JSON.stringify({
+                                    url: viewUrl,
+                                    expiresAt: Date.now() + expiresIn * 1000
+                                }));
+                            } catch (error) {
+                                console.warn('Could not cache the comic PDF URL for this session:', error);
+                            }
+                            return viewUrl;
+                        } finally {
+                            clearTimeout(requestTimeoutId);
+                            activeFetchControllers.delete(controller);
                         }
-                        return viewUrl;
                     }
 
-                    async function loadComicPdf(forceRefresh = false, retryExpiredUrl = true) {
-                        const viewUrl = await getSignedComicPdfUrl(forceRefresh);
-                        pdfLoadingTask = pdfjs.getDocument({
+                    async function loadComicPdf(
+                        forceRefresh = false,
+                        retryExpiredUrl = true,
+                        expectedPageRenderId = pageRenderId
+                    ) {
+                        if (!isCurrentOperation(expectedPageRenderId)) return false;
+                        isLoading = true;
+                        pageStatus.textContent = 'Loading comic...';
+                        updatePageNavigation(expectedPageRenderId);
+                        if (!await ensurePdfJs(expectedPageRenderId) ||
+                            !isCurrentOperation(expectedPageRenderId)) return false;
+                        const viewUrl = await getSignedComicPdfUrl(forceRefresh, expectedPageRenderId);
+                        if (!viewUrl || !isCurrentOperation(expectedPageRenderId)) return false;
+                        const loadingTask = pdfjs.getDocument({
                             url: viewUrl,
+                            disableRange: false,
                             disableAutoFetch: true,
                             disableStream: false,
                             rangeChunkSize: 524288
                         });
+                        pdfLoadingTask = loadingTask;
+                        loadingTaskPageRenderId = expectedPageRenderId;
+                        lastLoadedBytes = 0;
+                        loadingTask.onProgress = progress => {
+                            if (!isCurrentOperation(loadingTaskPageRenderId) ||
+                                pdfLoadingTask !== loadingTask) return;
+                            const loaded = Number(progress?.loaded) || 0;
+                            if (loaded > 0 && loaded !== lastLoadedBytes) {
+                                lastLoadedBytes = loaded;
+                                progressWatchers.forEach(reset => reset());
+                                pageStatus.textContent = isLoading
+                                    ? `Loading comic... ${receivedMegabytes(loaded)}`
+                                    : isPrefetching
+                                        ? `Loading page ${activePageNumber + 1} of ${pdfDocument?.numPages || '?'}... ${receivedMegabytes(loaded)}`
+                                        : `Loading page ${activePageNumber} of ${pdfDocument?.numPages || '?'}... ${receivedMegabytes(loaded)}`;
+                            }
+                        };
                         try {
-                            pdfDocument = await waitForPageRequest(pdfLoadingTask.promise);
+                            const loadedDocument = await waitForPdfOperation(
+                                loadingTask.promise,
+                                expectedPageRenderId,
+                                'document loading'
+                            );
+                            if (!isCurrentOperation(expectedPageRenderId) ||
+                                pdfLoadingTask !== loadingTask) {
+                                if (pdfLoadingTask === loadingTask) {
+                                    pdfLoadingTask = null;
+                                    await loadingTask.destroy();
+                                }
+                                return false;
+                            }
+                            pdfDocument = loadedDocument;
+                            pdfPageCount = loadedDocument.numPages;
+                            isLoading = false;
+                            return true;
                         } catch (error) {
-                            await pdfLoadingTask.destroy();
+                            if (pdfLoadingTask !== loadingTask) return false;
                             pdfLoadingTask = null;
                             pdfDocument = null;
+                            isLoading = false;
+                            await loadingTask.destroy().catch(destroyError => {
+                                console.warn('Could not destroy the stalled comic PDF loading task:', destroyError);
+                            });
+                            if (!isCurrentOperation(expectedPageRenderId)) return false;
                             if (retryExpiredUrl && isExpiredSignedUrlError(error)) {
-                                return loadComicPdf(true, false);
+                                return loadComicPdf(true, false, expectedPageRenderId);
                             }
                             throw error;
                         }
                     }
 
-                    function updatePageNavigation() {
-                        const hasDocument = Boolean(pdfDocument);
-                        previousButton.disabled = navigating || !hasDocument || activePageNumber <= 1;
-                        nextButton.disabled = navigating || !hasDocument ||
-                            activePageNumber >= pdfDocument.numPages;
+                    function updatePageNavigation(expectedPageRenderId = pageRenderId) {
+                        if (!isCurrentOperation(expectedPageRenderId)) return;
+                        const pageCount = pdfDocument?.numPages || pdfPageCount;
+                        const hasPageCount = pageCount > 0;
+                        previousButton.disabled = navigating || !hasPageCount || activePageNumber <= 1;
+                        nextButton.disabled = navigating || !hasPageCount ||
+                            activePageNumber >= pageCount;
                         if (sidePreviousButton) sidePreviousButton.disabled = previousButton.disabled;
                         if (sideNextButton) sideNextButton.disabled = nextButton.disabled;
-                        pageIndicator.textContent = hasDocument
-                            ? `Page ${activePageNumber} of ${pdfDocument.numPages}`
-                            : `Page ${activePageNumber}`;
+                        pageIndicator.textContent = isLoading
+                            ? 'Loading comic...'
+                            : pageLoadFailed
+                                ? `Page ${activePageNumber} failed to load`
+                                : hasPageCount && renderedPageNumber === activePageNumber && !isRendering
+                                ? `Page ${activePageNumber} of ${pageCount}`
+                                : hasPageCount
+                                    ? `Loading page ${activePageNumber} of ${pageCount}...`
+                                    : `Page ${activePageNumber} not loaded`;
                     }
 
                     function canvasSizeForPage(page, targetCanvas) {
@@ -1014,7 +1168,7 @@ async function openReaderForWork(work) {
                         };
                     }
 
-                    async function drawCachedPage(pageNumber) {
+                    async function drawCachedPage(pageNumber, expectedPageRenderId = pageRenderId) {
                         let cachedPage;
                         try {
                             cachedPage = await getCachedR2ComicPage(work.id, pageNumber);
@@ -1022,11 +1176,12 @@ async function openReaderForWork(work) {
                             console.warn('Could not read the rendered comic page cache:', error);
                             return false;
                         }
-                        if (!cachedPage) return false;
+                        if (!cachedPage || !isCurrentOperation(expectedPageRenderId)) return false;
 
                         let bitmap;
                         try {
                             bitmap = await createImageBitmap(cachedPage.blob);
+                            if (!isCurrentOperation(expectedPageRenderId)) return false;
                             const maxWidth = Math.max(280, (readerBody.clientWidth || 800) - 24);
                             const scale = Math.min(1, maxWidth / (cachedPage.cssWidth || bitmap.width));
                             canvas.width = bitmap.width;
@@ -1043,11 +1198,23 @@ async function openReaderForWork(work) {
                         }
                     }
 
-                    async function renderPageToCanvas(pageNumber, targetCanvas, job = null) {
-                        const page = await waitForPageRequest(pdfDocument.getPage(pageNumber));
+                    async function renderPageToCanvas(
+                        pageNumber,
+                        targetCanvas,
+                        job = null,
+                        expectedPageRenderId = pageRenderId
+                    ) {
+                        if (!isCurrentOperation(expectedPageRenderId) || !pdfDocument) return null;
+                        const documentForPage = pdfDocument;
+                        const page = await waitForPdfOperation(
+                            documentForPage.getPage(pageNumber),
+                            expectedPageRenderId,
+                            `page ${pageNumber} request`
+                        );
                         let currentRenderTask;
                         try {
-                            if (job?.cancelled) return null;
+                            if (!page || !isCurrentOperation(expectedPageRenderId) ||
+                                job?.cancelled || documentForPage !== pdfDocument) return null;
                             const { viewport, outputScale, cssWidth, cssHeight } =
                                 canvasSizeForPage(page, targetCanvas);
                             currentRenderTask = page.render({
@@ -1060,9 +1227,13 @@ async function openReaderForWork(work) {
                             if (job) job.renderTask = currentRenderTask;
                             else renderTask = currentRenderTask;
                             try {
-                                await waitForPageRequest(currentRenderTask.promise);
+                                await waitForPdfOperation(
+                                    currentRenderTask.promise,
+                                    expectedPageRenderId,
+                                    `page ${pageNumber} rendering`
+                                );
                             } catch (error) {
-                                if (error?.code === 'R2_COMIC_PAGE_TIMEOUT') {
+                                if (error?.code === 'R2_COMIC_STALL_TIMEOUT') {
                                     currentRenderTask.cancel();
                                     try {
                                         await currentRenderTask.promise;
@@ -1072,7 +1243,11 @@ async function openReaderForWork(work) {
                                 }
                                 throw error;
                             }
+                            if (!isCurrentOperation(expectedPageRenderId) || job?.cancelled ||
+                                documentForPage !== pdfDocument) return null;
                             const blob = await canvasToR2ComicPageBlob(targetCanvas);
+                            if (!isCurrentOperation(expectedPageRenderId) || job?.cancelled ||
+                                documentForPage !== pdfDocument) return null;
                             return { blob, cssWidth, cssHeight };
                         } finally {
                             if (job?.renderTask === currentRenderTask) job.renderTask = null;
@@ -1081,11 +1256,19 @@ async function openReaderForWork(work) {
                         }
                     }
 
-                    async function cancelPrefetch() {
+                    async function cancelPrefetch(destroyDocument = false) {
                         const job = prefetchJob;
                         if (!job) return;
                         job.cancelled = true;
                         job.renderTask?.cancel();
+                        isPrefetching = false;
+                        if (destroyDocument) {
+                            try {
+                                await destroyComicPdf();
+                            } catch (error) {
+                                console.warn('Could not destroy the comic PDF while stopping prefetch:', error);
+                            }
+                        }
                         try {
                             await job.promise;
                         } catch (error) {
@@ -1096,40 +1279,64 @@ async function openReaderForWork(work) {
                         if (prefetchJob === job) prefetchJob = null;
                     }
 
-                    async function prefetchNextPage(retryExpiredUrl = true) {
-                        if (!pdfDocument || disposed || activePageNumber >= pdfDocument.numPages) return;
+                    async function prefetchNextPage(
+                        expectedPageRenderId = pageRenderId,
+                        retryExpiredUrl = true
+                    ) {
+                        if (!isCurrentOperation(expectedPageRenderId) || !pdfDocument ||
+                            activePageNumber >= pdfDocument.numPages ||
+                            renderedPageNumber !== activePageNumber || isRendering) return;
                         const pageNumber = activePageNumber + 1;
                         if (prefetchJob?.pageNumber === pageNumber) return prefetchJob.promise;
-                        await cancelPrefetch();
+                        await cancelPrefetch(true);
+                        if (!isCurrentOperation(expectedPageRenderId)) return;
+                        if (!pdfDocument) {
+                            const loaded = await loadComicPdf(false, true, expectedPageRenderId);
+                            if (!loaded || !isCurrentOperation(expectedPageRenderId)) return;
+                        }
                         try {
                             if (await getCachedR2ComicPage(work.id, pageNumber)) return;
                         } catch (error) {
                             console.warn('Could not check the rendered comic page cache:', error);
                         }
+                        if (!isCurrentOperation(expectedPageRenderId)) return;
 
                         const job = {
                             pageNumber,
+                            sessionId: openSessionId,
+                            pageRenderId: expectedPageRenderId,
                             cancelled: false,
                             renderTask: null,
                             promise: null
                         };
                         const offscreenCanvas = document.createElement('canvas');
                         prefetchJob = job;
-                        pageStatus.textContent = `Loading page ${pageNumber} of ${pdfDocument.numPages}...`;
+                        isPrefetching = true;
                         job.promise = (async () => {
                             try {
                                 let rendered;
                                 try {
-                                    rendered = await renderPageToCanvas(pageNumber, offscreenCanvas, job);
+                                    rendered = await renderPageToCanvas(
+                                        pageNumber,
+                                        offscreenCanvas,
+                                        job,
+                                        expectedPageRenderId
+                                    );
                                 } catch (error) {
-                                    if (job.cancelled) throw error;
+                                    if (job.cancelled || !isCurrentOperation(expectedPageRenderId)) throw error;
                                     if (!retryExpiredUrl || !isExpiredSignedUrlError(error)) throw error;
                                     await destroyComicPdf();
-                                    await loadComicPdf(true, false);
-                                    if (disposed || job.cancelled) return;
-                                    rendered = await renderPageToCanvas(pageNumber, offscreenCanvas, job);
+                                    if (!isCurrentOperation(expectedPageRenderId)) return;
+                                    const loaded = await loadComicPdf(true, false, expectedPageRenderId);
+                                    if (!loaded || !isCurrentOperation(expectedPageRenderId) || job.cancelled) return;
+                                    rendered = await renderPageToCanvas(
+                                        pageNumber,
+                                        offscreenCanvas,
+                                        job,
+                                        expectedPageRenderId
+                                    );
                                 }
-                                if (rendered && !job.cancelled && !disposed &&
+                                if (rendered && !job.cancelled && isCurrentOperation(expectedPageRenderId) &&
                                     activePageNumber + 1 === pageNumber) {
                                     try {
                                         await cacheR2ComicPage(
@@ -1145,20 +1352,25 @@ async function openReaderForWork(work) {
                                 }
                             } catch (error) {
                                 if (job.cancelled && error?.name === 'RenderingCancelledException') return;
-                                if (job.cancelled) {
+                                if (job.cancelled || !isCurrentOperation(expectedPageRenderId)) {
                                     if (error?.name !== 'RenderingCancelledException') {
                                         console.warn('Cancelled comic page prefetch failed:', error);
                                     }
                                     return;
                                 }
-                                throw error;
+                                console.warn('Could not prefetch the next comic page:', error);
+                                try {
+                                    await destroyComicPdf();
+                                } catch (destroyError) {
+                                    console.warn('Could not stop the stalled comic PDF prefetch:', destroyError);
+                                }
+                                if (isCurrentOperation(expectedPageRenderId)) updatePageNavigation(expectedPageRenderId);
                             } finally {
                                 offscreenCanvas.width = 0;
                                 offscreenCanvas.height = 0;
                                 if (prefetchJob === job) prefetchJob = null;
-                                if (!disposed && pdfDocument) {
-                                    pageStatus.textContent = `Page ${activePageNumber} of ${pdfDocument.numPages}`;
-                                }
+                                if (job.sessionId === r2ComicReaderSessionId &&
+                                    job.pageRenderId === pageRenderId) isPrefetching = false;
                             }
                         })();
                         return job.promise;
@@ -1180,85 +1392,153 @@ async function openReaderForWork(work) {
                     }
 
                     async function destroyComicPdf() {
-                        if (pdfLoadingTask) {
-                            await pdfLoadingTask.destroy();
-                            pdfLoadingTask = null;
-                        } else if (pdfDocument) {
-                            await pdfDocument.destroy();
-                        }
+                        const loadingTask = pdfLoadingTask;
+                        const documentToDestroy = pdfDocument;
+                        pdfLoadingTask = null;
                         pdfDocument = null;
+                        loadingTaskPageRenderId = -1;
+                        isLoading = false;
+                        if (loadingTask) await loadingTask.destroy();
+                        else if (documentToDestroy) await documentToDestroy.destroy();
                     }
 
                     async function cleanupComicPdfReader() {
                         disposed = true;
-                        activeR2ComicPdfNavigate = null;
+                        pageRenderId++;
+                        isLoading = false;
+                        isRendering = false;
+                        isPrefetching = false;
+                        pageLoadFailed = false;
+                        navigating = false;
+                        pdfPageCount = 0;
+                        activeFetchControllers.forEach(controller => controller.abort());
+                        activeFetchControllers.clear();
+                        const pendingPrefetch = prefetchJob;
+                        if (pendingPrefetch) {
+                            pendingPrefetch.cancelled = true;
+                            pendingPrefetch.renderTask?.cancel();
+                        }
+                        const pendingRender = renderTask;
+                        renderTask = null;
+                        pendingRender?.cancel();
+                        clearComicCanvas();
                         try {
-                            await cancelPrefetch();
-                            await cleanupActivePage();
+                            await destroyComicPdf();
                         } finally {
                             try {
-                                await destroyComicPdf();
+                                await Promise.allSettled([
+                                    pendingPrefetch?.promise,
+                                    pendingRender?.promise
+                                ].filter(Boolean));
                             } finally {
+                                prefetchJob = null;
                                 restoreSideNavigation();
                             }
                         }
                     }
 
-                    async function showPageLoadFailure(error) {
+                    async function showPageLoadFailure(error, expectedPageRenderId) {
+                        if (!isCurrentOperation(expectedPageRenderId)) return;
                         console.error('Could not render R2 comic PDF page:', error);
+                        isLoading = false;
+                        isRendering = false;
+                        isPrefetching = false;
+                        navigating = true;
+                        renderedPageNumber = null;
+                        pageLoadFailed = true;
+                        clearComicCanvas();
                         pageStatus.textContent = 'Failed to load page. Tap to retry.';
                         retryButton.hidden = false;
+                        updatePageNavigation(expectedPageRenderId);
                         try {
-                            await cancelPrefetch();
+                            await cancelPrefetch(true);
+                            if (!isCurrentOperation(expectedPageRenderId)) return;
                             await cleanupActivePage();
+                            if (!isCurrentOperation(expectedPageRenderId)) return;
                             await destroyComicPdf();
                         } catch (cleanupError) {
                             console.warn('Could not clean up the failed comic page request:', cleanupError);
                         }
-                        updatePageNavigation();
+                        if (isCurrentOperation(expectedPageRenderId)) {
+                            navigating = false;
+                            clearComicCanvas();
+                            updatePageNavigation(expectedPageRenderId);
+                        }
                     }
 
                     async function retryCurrentComicPage() {
-                        if (navigating || disposed) return;
+                        if (navigating || !isCurrentOperation()) return;
+                        const sessionId = openSessionId;
+                        const retryRenderId = ++pageRenderId;
+                        bindLoadingTaskToPageRender(retryRenderId);
                         navigating = true;
+                        isRendering = true;
+                        renderedPageNumber = null;
+                        pageLoadFailed = false;
+                        clearComicCanvas();
                         retryButton.hidden = true;
                         pageStatus.textContent = `Loading page ${activePageNumber}...`;
-                        updatePageNavigation();
+                        updatePageNavigation(retryRenderId);
                         try {
-                            if (!pdfDocument) await loadComicPdf();
+                            await cancelPrefetch(true);
+                            if (sessionId !== r2ComicReaderSessionId ||
+                                !isCurrentOperation(retryRenderId)) return;
+                            await destroyComicPdf();
+                            if (!isCurrentOperation(retryRenderId)) return;
+                            const loaded = await loadComicPdf(true, true, retryRenderId);
+                            if (!isCurrentOperation(retryRenderId)) return;
+                            if (!loaded) throw new Error('Could not reload the comic PDF.');
                             if (activePageNumber > pdfDocument.numPages) activePageNumber = 1;
                             await renderComicPage(activePageNumber);
                         } catch (error) {
-                            await showPageLoadFailure(error);
+                            if (isCurrentOperation()) await showPageLoadFailure(error, pageRenderId);
                         } finally {
-                            navigating = false;
-                            updatePageNavigation();
+                            if (isCurrentOperation()) {
+                                navigating = false;
+                                isRendering = false;
+                                updatePageNavigation();
+                            }
                         }
                     }
 
                     activeR2ComicPdfCleanup = cleanupComicPdfReader;
-
                     async function renderComicPage(pageNumber, retryExpiredUrl = true) {
+                        if (!isCurrentOperation()) return;
+                        const renderId = ++pageRenderId;
+                        const sessionId = openSessionId;
+                        bindLoadingTaskToPageRender(renderId);
+                        navigating = true;
+                        isRendering = true;
+                        renderedPageNumber = null;
+                        pageLoadFailed = false;
+                        clearComicCanvas();
                         retryButton.hidden = true;
-                        if (prefetchJob?.pageNumber === pageNumber) {
-                            await prefetchJob.promise;
-                        } else {
-                            await cancelPrefetch();
-                        }
+                        pageStatus.textContent = `Loading page ${pageNumber}...`;
                         activePageNumber = pageNumber;
-                        try {
-                            localStorage.setItem(lastPageKey, String(pageNumber));
-                        } catch (error) {
-                            console.warn('Could not save the last-read comic page:', error);
-                        }
-                        updatePageNavigation();
+                        updatePageNavigation(renderId);
                         readerBody.scrollTo({ top: 0, behavior: 'smooth' });
-                        pageStatus.textContent = `Loading page ${pageNumber} of ${pdfDocument.numPages}...`;
-
+                        let shouldPrefetch = false;
                         try {
-                            const cached = await drawCachedPage(pageNumber);
+                            if (prefetchJob) {
+                                await cancelPrefetch(true);
+                                if (!isCurrentOperation(renderId) || sessionId !== r2ComicReaderSessionId) return;
+                            }
+                            if (!pdfDocument) {
+                                const loaded = await loadComicPdf(false, true, renderId);
+                                if (!isCurrentOperation(renderId)) return;
+                                if (!loaded) throw new Error('Could not load the comic PDF.');
+                            }
+                            pageStatus.textContent = `Loading page ${pageNumber} of ${pdfDocument.numPages}...`;
+                            const cached = await drawCachedPage(pageNumber, renderId);
+                            if (!isCurrentOperation(renderId)) return;
                             if (!cached) {
-                                const rendered = await renderPageToCanvas(pageNumber, canvas);
+                                const rendered = await renderPageToCanvas(pageNumber, canvas, null, renderId);
+                                if (!isCurrentOperation(renderId)) return;
+                                if (!rendered) throw new Error(`Could not render comic page ${pageNumber}.`);
+                                renderedPageNumber = pageNumber;
+                                isRendering = false;
+                                navigating = false;
+                                updatePageNavigation(renderId);
                                 try {
                                     await cacheR2ComicPage(
                                         work.id,
@@ -1268,41 +1548,75 @@ async function openReaderForWork(work) {
                                         rendered.cssHeight
                                     );
                                 } catch (error) {
-                                    console.warn('Could not cache the rendered comic page:', error);
+                                    if (isCurrentOperation(renderId)) {
+                                        console.warn('Could not cache the rendered comic page:', error);
+                                    }
                                 }
+                            } else {
+                                if (!isCurrentOperation(renderId)) return;
+                                renderedPageNumber = pageNumber;
+                                isRendering = false;
+                                navigating = false;
+                                updatePageNavigation(renderId);
+                            }
+                            if (!isCurrentOperation(renderId)) return;
+                            try {
+                                localStorage.setItem(lastPageKey, String(pageNumber));
+                            } catch (error) {
+                                console.warn('Could not save the last-read comic page:', error);
                             }
                             pageStatus.textContent = `Page ${pageNumber} of ${pdfDocument.numPages}`;
-                            void prefetchNextPage().catch(error => {
-                                console.warn('Could not prefetch the next comic page:', error);
-                            });
+                            shouldPrefetch = true;
                         } catch (error) {
+                            if (!isCurrentOperation(renderId)) return;
                             if (error?.name === 'RenderingCancelledException') return;
                             if (retryExpiredUrl && isExpiredSignedUrlError(error)) {
                                 pageStatus.textContent = 'Refreshing the secure PDF link...';
-                                await cancelPrefetch();
+                                await cancelPrefetch(true);
+                                if (!isCurrentOperation(renderId)) return;
                                 await destroyComicPdf();
-                                await loadComicPdf(true, false);
+                                if (!isCurrentOperation(renderId)) return;
+                                const loaded = await loadComicPdf(true, false, renderId);
+                                if (!isCurrentOperation(renderId)) return;
+                                if (!loaded) throw new Error('Could not reload the comic PDF.');
                                 return renderComicPage(pageNumber, false);
                             }
                             throw error;
                         } finally {
-                            updatePageNavigation();
+                            if (isCurrentOperation(renderId)) {
+                                isRendering = false;
+                                navigating = false;
+                                updatePageNavigation(renderId);
+                                if (shouldPrefetch && renderedPageNumber === activePageNumber) {
+                                    void prefetchNextPage(renderId).catch(error => {
+                                        if (isCurrentOperation(renderId)) {
+                                            console.warn('Could not prefetch the next comic page:', error);
+                                        }
+                                    });
+                                }
+                            }
                         }
                     }
 
                     async function navigateComicPage(direction) {
+                        if (!isCurrentOperation()) return;
                         const pageNumber = activePageNumber + direction;
-                        if (navigating || !pdfDocument || pageNumber < 1 ||
-                            pageNumber > pdfDocument.numPages || pageNumber === activePageNumber) return;
+                        const pageCount = pdfDocument?.numPages || pdfPageCount;
+                        if (navigating || !pageCount || pageNumber < 1 ||
+                            pageNumber > pageCount || pageNumber === activePageNumber) return;
                         navigating = true;
                         updatePageNavigation();
                         try {
                             await renderComicPage(pageNumber);
                         } catch (error) {
-                            await showPageLoadFailure(error);
+                            if (isCurrentOperation()) {
+                                await showPageLoadFailure(error, pageRenderId);
+                            }
                         } finally {
-                            navigating = false;
-                            updatePageNavigation();
+                            if (isCurrentOperation()) {
+                                navigating = false;
+                                updatePageNavigation();
+                            }
                         }
                     }
 
@@ -1319,31 +1633,36 @@ async function openReaderForWork(work) {
                     updatePageNavigation();
                     pageStatus.textContent = 'Loading comic...';
                     try {
-                        const cached = await drawCachedPage(activePageNumber);
-                        if (cached) pageStatus.textContent = 'Loading comic...';
-                    } catch (error) {
-                        console.warn('Could not restore a cached comic page:', error);
-                    }
-
-                    const pdfjs = await import(`${backendOrigin}/pdfjs/pdf.mjs`);
-                    pdfjs.GlobalWorkerOptions.workerSrc = `${backendOrigin}/pdfjs/pdf.worker.mjs`;
-                    try {
-                        await loadComicPdf();
+                        const initialRenderId = pageRenderId;
+                        const cached = await drawCachedPage(activePageNumber, initialRenderId);
+                        if (!isCurrentOperation(initialRenderId)) return;
+                        if (cached) {
+                            renderedPageNumber = activePageNumber;
+                            pageIndicator.textContent = `Page ${activePageNumber} (cached)`;
+                        }
+                        const loaded = await loadComicPdf(false, true, initialRenderId);
+                        if (!isCurrentOperation(initialRenderId)) return;
+                        if (!loaded) throw new Error('Could not load the comic PDF.');
                         if (activePageNumber > pdfDocument.numPages) {
                             activePageNumber = 1;
+                            renderedPageNumber = null;
+                            clearComicCanvas();
                             try {
                                 localStorage.setItem(lastPageKey, '1');
                             } catch (error) {
                                 console.warn('Could not reset the last-read comic page:', error);
                             }
                         }
-                        updatePageNavigation();
+                        updatePageNavigation(initialRenderId);
                         await renderComicPage(activePageNumber);
                     } catch (error) {
-                        await showPageLoadFailure(error);
+                        if (isCurrentOperation()) {
+                            await showPageLoadFailure(error, pageRenderId);
+                        }
                     }
                     return;
                 } catch (error) {
+                    if (openSessionId !== r2ComicReaderSessionId) return;
                     console.error('Could not open R2 comic PDF:', error);
                     readerBody.innerHTML = `<p>${escapeHtml(error.message || 'Could not open this comic PDF.')}</p>`;
                     return;
@@ -1887,14 +2206,7 @@ categoryBtns.forEach((btn) => {
 });
 
 function showCatalog() {
-    if (activeR2ComicPdfCleanup) {
-        const cleanup = activeR2ComicPdfCleanup;
-        activeR2ComicPdfCleanup = null;
-        activeR2ComicPdfNavigate = null;
-        void cleanup().catch(error => {
-            console.error('Could not release the R2 comic PDF reader:', error);
-        });
-    }
+    invalidateR2ComicReaderSession();
     readerView.classList.add('hidden');
     catalogView.classList.remove('hidden');
     document.querySelector('header')?.classList.remove('hidden');
@@ -2818,16 +3130,7 @@ function renderSignOutButton(isSignedIn) {
 
 async function handleSignOut() {
     if (confirm("Are you sure you want to sign out?")) {
-        if (activeR2ComicPdfCleanup) {
-            try {
-                await activeR2ComicPdfCleanup();
-            } catch (error) {
-                console.error('Could not release the active comic PDF reader:', error);
-            } finally {
-                activeR2ComicPdfCleanup = null;
-                activeR2ComicPdfNavigate = null;
-            }
-        }
+        await invalidateR2ComicReaderSession().cleanupPromise;
         clearR2ComicSignedUrlCache();
         try {
             await clearR2ComicPageCache();
