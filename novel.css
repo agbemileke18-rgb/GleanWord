@@ -350,13 +350,6 @@ body {
     cursor: pointer;
 }
 
-#reader-view .font-controls {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    font-weight: 600;
-}
-
 #reader-view .reader-header {
     margin-bottom: 0.1rem;
     padding-bottom: 0.1rem;
@@ -1258,7 +1251,12 @@ body.light-mode .menu-toggle-btn,
 }
 
 #reader-view .reader-toolbar {
-    gap: 0.45rem;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    min-width: 0;
     padding: 0.35rem 0.5rem;
     margin-bottom: 0.2rem;
 }
@@ -1266,18 +1264,23 @@ body.light-mode .menu-toggle-btn,
 #reader-view .reader-toolbar > button,
 #reader-view .reader-toolbar .icon-btn,
 #reader-view .reader-toolbar .btn-sm {
-    min-height: 32px;
+    min-height: 36px;
     padding: 0.3rem 0.55rem;
     font-size: 0.82rem;
-}
-
-#reader-view .font-controls {
-    gap: 0.3rem;
-    flex-wrap: wrap;
-}
-
-#reader-view #reader-fullscreen-btn {
     white-space: nowrap;
+}
+
+#reader-view .reader-toolbar > button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+#reader-view .reader-control-icon {
+    display: none;
 }
 
 #reader-view .reader-header {
@@ -1360,8 +1363,8 @@ body.light-mode .menu-toggle-btn,
 
 #reader-view #reader-body.comic-reader-body[data-comic-zoomed="true"] {
     position: relative;
-    height: 85vh;
-    max-height: 85vh;
+    height: 100%;
+    max-height: 100%;
     min-height: 0;
     padding: 0;
     overflow: hidden;
@@ -1534,6 +1537,19 @@ body.light-mode .menu-toggle-btn,
     margin-top: 1rem;
 }
 
+#reading-progress-start-btn {
+    border: 1px solid #475569;
+    background: #e2e8f0;
+    color: #111827;
+    font-weight: 600;
+}
+
+body.dark-mode #reading-progress-start-btn {
+    border-color: #a1a1aa;
+    background: #27272a;
+    color: #f8fafc;
+}
+
 #reader-view .fullscreen-reader-controls {
     position: absolute;
     z-index: 1000001;
@@ -1568,7 +1584,7 @@ body.light-mode .menu-toggle-btn,
 #reader-view.reader-full-screen > .chapter-nav,
 #reader-view.reader-full-screen > .reader-top-chrome,
 #reader-view.reader-full-screen > .page-nav,
-#reader-view.reader-full-screen > .comic-page-toolbar,
+#reader-view.reader-full-screen .comic-page-toolbar,
 #reader-view.reader-full-screen .comic-pdf-toolbar {
     display: none !important;
 }
@@ -1600,19 +1616,6 @@ body.light-mode .menu-toggle-btn,
 }
 
 @media (max-width: 600px) {
-    #reader-view .reader-toolbar {
-        justify-content: space-between;
-    }
-
-    #reader-view .reader-toolbar .font-controls {
-        gap: 0.2rem;
-    }
-
-    #reader-view .reader-toolbar .font-controls > * {
-        padding: 0.25rem 0.4rem;
-        font-size: 0.75rem;
-    }
-
     .reading-progress-actions {
         flex-direction: column-reverse;
     }
@@ -1627,9 +1630,162 @@ body.light-mode .menu-toggle-btn,
     }
 }
 
+@media (max-width: 520px) {
+    #reader-view .reader-toolbar {
+        gap: 4px;
+        padding: 0.25rem 0.3rem;
+    }
+
+    #reader-view .reader-toolbar > button {
+        flex: 1 1 0;
+        min-height: 36px;
+        padding: 0.2rem 0.1rem;
+        font-size: 0.72rem;
+    }
+
+    #reader-view .reader-control-icon {
+        display: inline;
+        font-size: 1rem;
+        line-height: 1;
+    }
+
+    #reader-view .reader-control-label {
+        display: none;
+    }
+}
+
 #noncomic-reader-viewport,
 #noncomic-reader-clip-frame {
     display: contents;
+}
+
+#reader-view.reader-comic-mode:not(.reader-full-screen) {
+    position: fixed !important;
+    inset: 0 !important;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    width: 100vw !important;
+    max-width: none;
+    margin: 0 !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    max-height: 100dvh;
+    overflow: hidden;
+    box-sizing: border-box;
+    padding: 0 12px;
+}
+
+#reader-view.reader-comic-mode > .reader-top-chrome {
+    display: flex;
+    flex-direction: column;
+    grid-row: 1;
+    min-width: 0;
+    min-height: 0;
+}
+
+#reader-view.reader-comic-mode > #noncomic-reader-viewport {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    grid-row: 2;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    position: relative;
+    box-sizing: border-box;
+    padding: 0 0.55rem;
+}
+
+#reader-view.reader-comic-mode #noncomic-reader-clip-frame {
+    display: flex;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: 0;
+    overflow: hidden;
+    position: relative;
+    box-sizing: border-box;
+}
+
+#reader-view.reader-comic-mode #reader-body.comic-reader-body {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    max-height: none !important;
+    margin: 0;
+}
+
+#reader-view.reader-comic-mode .comic-page-toolbar {
+    flex: 0 0 auto;
+}
+
+#reader-view.reader-comic-mode > .page-nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    position: relative;
+    z-index: 20;
+    overflow: visible;
+    margin: 0 !important;
+    flex: 0 0 auto;
+    flex-shrink: 0;
+    grid-row: 3;
+    min-height: 52px;
+    padding: 8px 16px max(12px, env(safe-area-inset-bottom));
+    box-sizing: border-box;
+    background: #f1f5f9;
+    color: #111827;
+}
+
+#reader-view.reader-comic-mode > .page-nav button {
+    min-height: 40px;
+    padding: 0 18px;
+    border: 2px solid #334155;
+    border-radius: 6px;
+    background: #fff;
+    color: #111827;
+    font-size: 0.95rem;
+    font-weight: 700;
+    line-height: 1.2;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+}
+
+body.dark-mode #reader-view.reader-comic-mode > .page-nav {
+    background: #171717;
+    color: #fff;
+}
+
+body.dark-mode #reader-view.reader-comic-mode > .page-nav button {
+    border-color: #e5e7eb;
+    background: #262626;
+    color: #fff;
+}
+
+#reader-view.reader-full-screen.reader-comic-mode {
+    position: fixed !important;
+    inset: 0 !important;
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    width: 100vw !important;
+    max-width: none;
+    height: 100vh !important;
+    height: 100dvh !important;
+    max-height: 100dvh;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: hidden;
+}
+
+#reader-view.reader-full-screen.reader-comic-mode > #noncomic-reader-viewport {
+    grid-row: 1;
+    height: 100%;
 }
 
 #reader-view.non-comic-horizontal-mode {

@@ -46,7 +46,7 @@
       });
     })();
   </script>
-  <link rel="stylesheet" href="novel.css?v=82" />
+  <link rel="stylesheet" href="novel.css?v=85" />
   <link rel="manifest" href="manifest.json" />
 </head>
 
@@ -155,22 +155,23 @@
   <main id="reader-view" class="container hidden">
     <div class="reader-top-chrome">
       <div class="reader-toolbar">
-        <button id="back-to-catalog" class="btn-secondary">← Catalog</button>
-        <button id="reader-preferences-btn" class="btn-secondary" type="button" hidden>Reader Preferences</button>
-        <button id="reader-fullscreen-btn" class="btn-secondary" type="button">Full Screen</button>
-        <div class="font-controls">
-          <button id="font-decrease" class="btn-sm">A-</button>
-          <span id="font-size-label">18px</span>
-          <button id="font-increase" class="btn-sm">A+</button>
-          <button id="reader-bookmark-btn" class="icon-btn" title="Bookmark this story"
-            aria-label="Bookmark this story"><span class="reader-bookmark-icon" aria-hidden="true">🔖</span> <span
-              class="reader-bookmark-label">Bookmark</span></button>
-          <button id="reader-theme-toggle" class="icon-btn reader-theme-toggle" type="button"
-            aria-label="Toggle dark mode" title="Toggle dark/light mode">
-            <span class="reader-theme-icon" aria-hidden="true">☾</span>
-            <span class="reader-theme-label">Dark</span>
-          </button>
-        </div>
+        <button id="back-to-catalog" class="btn-secondary" type="button" aria-label="Back to Catalog" title="Back to Catalog">
+          <span class="reader-control-icon" aria-hidden="true">←</span><span class="reader-control-label">Catalog</span>
+        </button>
+        <button id="reader-preferences-btn" class="btn-secondary" type="button" aria-label="Reader Preferences" title="Reader Preferences" hidden>
+          <span class="reader-control-icon" aria-hidden="true">☷</span><span class="reader-control-label">Preferences</span>
+        </button>
+        <button id="reader-fullscreen-btn" class="btn-secondary" type="button" aria-label="Full Screen" title="Full Screen">
+          <span class="reader-control-icon" aria-hidden="true">⛶</span><span class="reader-control-label">Full Screen</span>
+        </button>
+        <button id="reader-bookmark-btn" class="icon-btn" type="button" title="Bookmark this story"
+          aria-label="Bookmark this story"><span class="reader-control-icon" aria-hidden="true">🔖</span><span
+            class="reader-control-label">Bookmark</span></button>
+        <button id="reader-theme-toggle" class="icon-btn reader-theme-toggle" type="button"
+          aria-label="Toggle dark mode" title="Toggle dark/light mode">
+          <span class="reader-theme-icon reader-control-icon" aria-hidden="true">☾</span>
+          <span class="reader-theme-label reader-control-label">Dark</span>
+        </button>
       </div>
 
       <div class="reader-header">
@@ -206,11 +207,6 @@
     <div id="fullscreen-reader-controls" class="fullscreen-reader-controls" hidden>
       <button id="fullscreen-page-prev" type="button" class="btn-secondary">← Prev</button>
       <button id="fullscreen-preferences-btn" type="button" class="btn-secondary" hidden>Preferences</button>
-      <div class="fullscreen-font-controls" aria-label="Font size controls">
-        <button id="fullscreen-font-decrease" type="button" class="btn-sm" aria-label="Decrease font size">A-</button>
-        <span id="fullscreen-font-label">18px</span>
-        <button id="fullscreen-font-increase" type="button" class="btn-sm" aria-label="Increase font size">A+</button>
-      </div>
       <div class="comic-zoom-controls" aria-label="Comic zoom controls" hidden>
         <button type="button" data-comic-zoom="out" aria-label="Zoom out">−</button>
         <button type="button" data-comic-zoom="reset" aria-label="Reset comic zoom">100%</button>
@@ -238,7 +234,7 @@
       <p id="reading-progress-copy"></p>
       <p id="reading-progress-large-pdf-note" class="reading-progress-large-pdf-note" hidden></p>
       <div class="reading-progress-actions">
-        <button id="reading-progress-start-btn" type="button" class="btn-secondary">Start from Chapter 1 / Page 1</button>
+        <button id="reading-progress-start-btn" type="button" class="btn-secondary">Start from Chapter 1</button>
         <button id="reading-progress-continue-btn" type="button" class="btn-primary">Continue</button>
       </div>
     </section>
@@ -1039,7 +1035,7 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script type="module" src="./novel.js?v=90"></script>
+  <script type="module" src="./novel.js?v=95"></script>
 </body>
 
 </html>

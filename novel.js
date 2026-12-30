@@ -234,7 +234,11 @@ const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_
         detectSessionInUrl: true
     }
 });
-let currentFontSize = 18;
+const savedReaderFontSize = Number(localStorage.getItem('gleanword_font_size'));
+let currentFontSize = Number.isInteger(savedReaderFontSize) &&
+    savedReaderFontSize >= 8 && savedReaderFontSize <= 28
+    ? savedReaderFontSize
+    : 16;
 let activeCategory = 'all';
 let currentReadingLayout = localStorage.getItem('gleanword_reading_layout') === 'vertical'
     ? 'vertical'
@@ -250,10 +254,6 @@ const categoryBtns = document.querySelectorAll('.nav-btn');
 const bookSearchInput = document.getElementById('book-search-input');
 const bookSearchClearBtn = document.getElementById('book-search-clear');
 const searchStatus = document.getElementById('search-status');
-
-const fontIncreaseBtn = document.getElementById('font-increase');
-const fontDecreaseBtn = document.getElementById('font-decrease');
-const fontSizeLabel = document.getElementById('font-size-label');
 
 const savedBookIds = new Set();
 let loadedWorks = [];
@@ -1018,7 +1018,6 @@ window.addEventListener('orientationchange', queueNonComicReflow);
 let activeReaderProgressTimer = null;
 let suppressReadingProgressUntil = 0;
 let pendingReaderProgress = null;
-let lastLocalProgressSignature = null;
 let lastRenderedProgressWorkId = null;
 let lastRenderedProgressChapterIndex = null;
 let resumePromptResolver = null;
@@ -1044,7 +1043,11 @@ function writeLocalReadingProgress(progress) {
 
 function isProgressNewer(candidate, existing) {
     return Boolean(candidate && (!existing ||
-        Date.parse(candidate.last_read_at || 0) > Date.parse(existing.last_read_at || 0)));
+        readingProgressTimestamp(candidate.last_read_at) > readingProgressTimestamp(existing.last_read_at)));
+}
+
+function readingProgressTimestamp(value) {
+    return typeof value === 'number' ? value : Date.parse(value) || 0;
 }
 
 function withReadingProgressTimeout(promise, label, timeoutMs = 700) {
@@ -1072,7 +1075,8 @@ async function getReadingProgressSession() {
 
 async function loadReadingProgress(work) {
     let progress = getLocalProgressEntries(work.id)
-        .sort((left, right) => Date.parse(right.last_read_at || 0) - Date.parse(left.last_read_at || 0))[0] || null;
+        .sort((left, right) =>
+            readingProgressTimestamp(right.last_read_at) - readingProgressTimestamp(left.last_read_at))[0] || null;
     if (!progress && work.source_file_provider === 'r2' && work.source_file_type === 'pdf') {
         try {
             const pageNumber = Number(localStorage.getItem(`r2-comic-last-page:${work.id}`));
@@ -1142,14 +1146,20 @@ async function mergeCloudReadingProgress(work, localProgress) {
         );
         if (result?.error) {
             console.warn('Could not merge cloud reading progress; keeping the local position:', result.error);
-        } else if (isProgressNewer(result?.data, localProgress)) {
-            writeLocalReadingProgress({
-                ...result.data,
-                work_title: work.title,
-                work_category: work.category
-            });
-        } else if (isProgressNewer(localProgress, result?.data)) {
-            void syncReadingProgress({ ...localProgress, user_id: userId });
+        } else {
+            const latestLocalProgress = getLocalProgressEntries(work.id)
+                .sort((left, right) =>
+                    readingProgressTimestamp(right.last_read_at) -
+                    readingProgressTimestamp(left.last_read_at))[0] || localProgress;
+            if (isProgressNewer(result?.data, latestLocalProgress)) {
+                writeLocalReadingProgress({
+                    ...result.data,
+                    work_title: work.title,
+                    work_category: work.category
+                });
+            } else if (isProgressNewer(latestLocalProgress, result?.data)) {
+                void syncReadingProgress({ ...latestLocalProgress, user_id: userId });
+            }
         }
     } catch (error) {
         console.warn('Could not merge cloud reading progress; keeping the local position:', error);
@@ -1184,7 +1194,11 @@ async function syncReadingProgress(progress) {
             console.warn('Could not compare cloud reading progress before saving:', result.error);
             return;
         }
-        if (isProgressNewer(result?.data, payload)) {
+        const latestLocalProgress = getLocalProgressEntries(progress.work_id)
+            .sort((left, right) =>
+                readingProgressTimestamp(right.last_read_at) -
+                readingProgressTimestamp(left.last_read_at))[0] || progress;
+        if (isProgressNewer(result?.data, latestLocalProgress)) {
             writeLocalReadingProgress({
                 ...result.data,
                 work_title: progress.work_title,
@@ -1192,6 +1206,14 @@ async function syncReadingProgress(progress) {
             });
             return;
         }
+        const progressToSave = isProgressNewer(latestLocalProgress, progress)
+            ? latestLocalProgress
+            : progress;
+        payload.chapter_index = progressToSave.chapter_index;
+        payload.chapter_label = progressToSave.chapter_label;
+        payload.page_number = progressToSave.page_number;
+        payload.total_pages = progressToSave.total_pages;
+        payload.last_read_at = progressToSave.last_read_at;
         const saved = await withReadingProgressTimeout(
             supabaseClient
                 .from('reading_progress')
@@ -1236,9 +1258,6 @@ function scheduleReadingProgressSave(pageDetails = {}) {
         work_category: work.category
     };
 
-    const signature = `${progress.work_id}:${progress.chapter_index}:${progress.page_number}`;
-    if (signature === lastLocalProgressSignature) return;
-    lastLocalProgressSignature = signature;
     pendingReaderProgress = progress;
     writeLocalReadingProgress(progress);
     clearTimeout(activeReaderProgressTimer);
@@ -1264,7 +1283,6 @@ function saveInitialReadingProgress(work, pageNumber, totalPages = null) {
         work_title: work.title,
         work_category: work.category
     };
-    lastLocalProgressSignature = `${progress.work_id}:${progress.chapter_index}:${progress.page_number}`;
     pendingReaderProgress = progress;
     writeLocalReadingProgress(progress);
     showResumeReadingButton(progress);
@@ -1313,10 +1331,17 @@ function promptToResumeReading(work, progress) {
     if (!prompt || !copy) return Promise.resolve(true);
 
     const isComic = String(work.category || '').toLowerCase() === 'comic';
-    const savedLocation = isComic
-        ? `Page ${progress.page_number}`
-        : `${progress.chapter_label || `Chapter ${progress.chapter_index + 1}`}${progress.page_number > 1 ? `, Page ${progress.page_number}` : ''}`;
-    copy.textContent = `Welcome back — you stopped at ${savedLocation}. Do you want to continue from where you stopped reading?`;
+    const isPageBasedWork = isComic || String(work.source_file_type || '').toLowerCase() === 'pdf';
+    const startButton = document.getElementById('reading-progress-start-btn');
+    if (isPageBasedWork) {
+        copy.textContent = `Welcome back — you stopped at Page ${progress.page_number}. Do you want to continue from where you stopped reading?`;
+        if (startButton) startButton.textContent = 'Start from Page 1';
+    } else {
+        const chapter = progress.chapter_label || `Chapter ${Number(progress.chapter_index || 0) + 1}`;
+        const savedLocation = `${chapter}${progress.page_number > 1 ? ` (Page ${progress.page_number})` : ''}`;
+        copy.textContent = `Welcome back — you stopped at ${savedLocation}. Do you want to continue from where you stopped reading?`;
+        if (startButton) startButton.textContent = 'Start from Chapter 1';
+    }
     const isLargeR2Pdf = work.source_file_provider === 'r2' &&
         work.source_file_type === 'pdf' && progress.page_number > 1;
     largePdfNote.hidden = !isLargeR2Pdf;
@@ -1364,8 +1389,6 @@ function setReaderFullScreen(enabled) {
     readerView.classList.toggle('reader-full-screen', enabled);
     document.getElementById('reader-fullscreen-btn')?.setAttribute('aria-pressed', String(enabled));
     if (enabled) {
-        const fontLabel = document.getElementById('fullscreen-font-label');
-        if (fontLabel) fontLabel.textContent = `${currentFontSize}px`;
         showFullscreenReaderControls(true, true);
     } else {
         clearTimeout(fullscreenControlsTimer);
@@ -1389,18 +1412,6 @@ document.getElementById('fullscreen-page-prev')?.addEventListener('click', () =>
 });
 document.getElementById('fullscreen-page-next')?.addEventListener('click', () => {
     document.getElementById('page-right-btn')?.click();
-});
-document.getElementById('fullscreen-font-decrease')?.addEventListener('click', () => {
-    if (currentFontSize > 14) {
-        currentFontSize -= 2;
-        updateFontSize();
-    }
-});
-document.getElementById('fullscreen-font-increase')?.addEventListener('click', () => {
-    if (currentFontSize < 28) {
-        currentFontSize += 2;
-        updateFontSize();
-    }
 });
 document.getElementById('fullscreen-theme-toggle')?.addEventListener('click', () => {
     setDarkMode(!document.body.classList.contains('dark-mode'));
@@ -1492,7 +1503,8 @@ function showResumeReadingButton(progress) {
 async function refreshResumeReadingButton() {
     if (!resumeReadingButton) return;
     let latestProgress = getLocalProgressEntries()
-        .sort((left, right) => Date.parse(right.last_read_at || 0) - Date.parse(left.last_read_at || 0))[0] || null;
+        .sort((left, right) =>
+            readingProgressTimestamp(right.last_read_at) - readingProgressTimestamp(left.last_read_at))[0] || null;
     if (latestProgress) showResumeReadingButton(latestProgress);
     else resumeReadingButton.hidden = true;
 
@@ -1512,13 +1524,21 @@ async function refreshResumeReadingButton() {
             );
             if (result?.error) {
                 console.warn('Could not find the latest cloud reading position:', result.error);
-            } else if (isProgressNewer(result?.data, latestProgress)) {
-                latestProgress = { ...result.data };
-                const cachedWork = findCachedProgressWork(latestProgress);
-                latestProgress.work_title = cachedWork?.title;
-                latestProgress.work_category = cachedWork?.category;
-                writeLocalReadingProgress(latestProgress);
-                showResumeReadingButton(latestProgress);
+            } else {
+                const currentLatestProgress = getLocalProgressEntries()
+                    .sort((left, right) =>
+                        readingProgressTimestamp(right.last_read_at) -
+                        readingProgressTimestamp(left.last_read_at))[0] || latestProgress;
+                if (isProgressNewer(result?.data, currentLatestProgress)) {
+                    latestProgress = { ...result.data };
+                    const cachedWork = findCachedProgressWork(latestProgress);
+                    latestProgress.work_title = cachedWork?.title;
+                    latestProgress.work_category = cachedWork?.category;
+                    writeLocalReadingProgress(latestProgress);
+                } else {
+                    latestProgress = currentLatestProgress;
+                }
+                if (latestProgress) showResumeReadingButton(latestProgress);
             }
         } catch (error) {
             console.warn('Could not find the latest cloud reading position:', error);
@@ -1822,8 +1842,8 @@ async function openReaderForWork(work, options = {}) {
     window.currentwork = work;
     window.currentWork = work;
     currentReaderWork = work;
-    lastLocalProgressSignature = null;
     currentReaderIsComic = String(work.category || '').toLowerCase() === 'comic';
+    if (currentReaderIsComic) currentChapterIndex = 0;
     currentComicPageCount = 0;
     lastRenderedProgressWorkId = null;
     lastRenderedProgressChapterIndex = null;
@@ -1856,6 +1876,18 @@ async function openReaderForWork(work, options = {}) {
     document.querySelector('#fullscreen-reader-controls .comic-zoom-controls').hidden = !currentReaderIsComic;
     document.getElementById('reader-preferences-btn').hidden = currentReaderIsComic;
     document.getElementById('fullscreen-preferences-btn').hidden = currentReaderIsComic;
+    const readerBookmarkBtn = document.getElementById('reader-bookmark-btn');
+    if (readerBookmarkBtn) {
+        readerBookmarkBtn.onclick = () => toggleBookmark(
+            work.id,
+            currentReaderIsComic
+                ? work.title
+                : document.getElementById('reader-chapter-title')?.textContent || work.title,
+            work.category || 'Story',
+            currentChapterIndex,
+            getCurrentReaderPageNumber()
+        );
+    }
     if (currentReaderIsComic) {
         clearNonComicHorizontalLayout();
         readerBody.style.scrollBehavior = '';
@@ -1868,8 +1900,9 @@ async function openReaderForWork(work, options = {}) {
     let resumeAtProgress = options.resumeProgress || await loadReadingProgress(work);
     if (openSessionId !== r2ComicReaderSessionId) return;
     let startingFromBeginning = false;
-    if (!options.resumeProgress && resumeAtProgress &&
-        (Number(resumeAtProgress.chapter_index) > 0 || Number(resumeAtProgress.page_number) > 1)) {
+    const shouldPromptToResume = !options.resumeProgress && resumeAtProgress &&
+        (Number(resumeAtProgress.chapter_index) > 0 || Number(resumeAtProgress.page_number) > 1);
+    if (shouldPromptToResume) {
         const shouldContinue = await promptToResumeReading(work, resumeAtProgress);
         if (openSessionId !== r2ComicReaderSessionId) return;
         if (!shouldContinue) {
@@ -1881,18 +1914,15 @@ async function openReaderForWork(work, options = {}) {
     const isComic = currentReaderIsComic;
 
     const chapterTitleEl = document.getElementById('reader-chapter-title');
-    const fontControls = document.querySelector('.reader-toolbar .font-controls');
     const chapterNavigation = document.querySelector('#reader-view .reader-top-chrome > .chapter-nav');
 
     if (isComic) {
         if (chapterTitleEl) chapterTitleEl.style.display = 'none';
-        if (fontControls) fontControls.style.visibility = 'hidden';
         if (chapterNavigation) chapterNavigation.style.display = 'none';
         readerBody.style.paddingTop = '0px';
         readerBody.style.marginTop = '0px';
     } else {
         if (chapterTitleEl) chapterTitleEl.style.display = '';
-        if (fontControls) fontControls.style.visibility = 'visible';
         if (chapterNavigation) chapterNavigation.style.display = '';
         readerBody.style.marginTop = '';
     }
@@ -1913,7 +1943,7 @@ async function openReaderForWork(work, options = {}) {
                     const backendOrigin = BACKEND_API_BASE_URL.replace(/\/api\/?$/, '');
                     readerBody.innerHTML = '';
                     readerBody.style.overflowY = 'auto';
-                    readerBody.style.maxHeight = '85vh';
+                    readerBody.style.maxHeight = '';
                     readerBody.style.textAlign = 'center';
 
                     const toolbar = document.createElement('div');
@@ -1993,7 +2023,10 @@ async function openReaderForWork(work, options = {}) {
                     let hasNavigatedComic = false;
                     try {
                         const savedPage = Number(localStorage.getItem(lastPageKey));
-                        if (Number.isSafeInteger(savedPage) && savedPage > 0) activePageNumber = savedPage;
+                        if (!resumeAtProgress && !startingFromBeginning &&
+                            Number.isSafeInteger(savedPage) && savedPage > 0) {
+                            activePageNumber = savedPage;
+                        }
                     } catch (error) {
                         console.warn('Could not restore the last-read comic page:', error);
                     }
@@ -2758,9 +2791,7 @@ async function openReaderForWork(work, options = {}) {
                         }
                         updatePageNavigation(initialRenderId);
                         await renderComicPage(activePageNumber);
-                        if (!resumeAtProgress && !startingFromBeginning) {
-                            saveInitialReadingProgress(work, activePageNumber, pdfDocument.numPages);
-                        }
+                        saveInitialReadingProgress(work, activePageNumber, pdfDocument.numPages);
                     } catch (error) {
                         if (isCurrentOperation()) {
                             await showPageLoadFailure(error, pageRenderId);
@@ -2779,17 +2810,18 @@ async function openReaderForWork(work, options = {}) {
 
         readerBody.innerHTML = '';
         readerBody.style.overflowY = 'auto';
-        readerBody.style.maxHeight = '85vh';
+        readerBody.style.maxHeight = '';
         readerBody.style.textAlign = 'center';
         currentComicPageCount = pages.length;
         const pageToolbar = document.createElement('div');
         pageToolbar.className = 'comic-page-toolbar';
         pageToolbar.appendChild(createComicZoomControls());
         const readerViewport = document.getElementById('noncomic-reader-viewport');
-        if (!readerViewport || readerViewport.parentNode !== readerView) {
+        const clipFrame = document.getElementById('noncomic-reader-clip-frame');
+        if (!readerViewport || !clipFrame || clipFrame.parentNode !== readerViewport) {
             throw new Error('Comic reader toolbar target is missing from the reader shell.');
         }
-        readerView.insertBefore(pageToolbar, readerViewport);
+        readerViewport.insertBefore(pageToolbar, clipFrame);
         pages.forEach(page => {
             const surface = document.createElement('div');
             surface.className = 'comic-page-surface';
@@ -2807,13 +2839,11 @@ async function openReaderForWork(work, options = {}) {
             ? 0
             : Math.max(0, resumePageIndex >= 0 ? resumePageIndex : 0);
         suppressReadingProgressUntil = Date.now() + 500;
-        if (!resumeAtProgress && !startingFromBeginning) {
-            saveInitialReadingProgress(
-                work,
-                Number(pages[initialComicPageIndex]?.page_number) || 1,
-                currentComicPageCount
-            );
-        }
+        saveInitialReadingProgress(
+            work,
+            Number(pages[initialComicPageIndex]?.page_number) || 1,
+            currentComicPageCount
+        );
         requestAnimationFrame(() => {
             if (openSessionId !== r2ComicReaderSessionId) return;
             const target = readerBody.querySelectorAll('.comic-page-surface')[initialComicPageIndex];
@@ -2851,10 +2881,12 @@ async function openReaderForWork(work, options = {}) {
         ? Math.max(0, Math.min(chapters.length - 1, Number(resumeAtProgress.chapter_index) || 0))
         : 0;
     renderCurrentChapter();
-    if (!resumeAtProgress && !startingFromBeginning) {
-        saveInitialReadingProgress(work, 1);
-    }
     const savedPage = resumeAtProgress ? Math.max(1, Number(resumeAtProgress.page_number) || 1) : 1;
+    saveInitialReadingProgress(
+        work,
+        savedPage,
+        Number(resumeAtProgress?.total_pages) || null
+    );
     suppressReadingProgressUntil = Date.now() + 500;
     requestAnimationFrame(() => {
         requestAnimationFrame(() => {
@@ -2930,7 +2962,13 @@ function renderCurrentChapter() {
     if (readerBookmarkBtn && chapter) {
         readerBookmarkBtn.onclick = () => {
             const title = chapterTitleEl ? chapterTitleEl.textContent : 'GleanWord Story';
-            toggleBookmark(chapter.work_id, title, 'Story');
+            toggleBookmark(
+                chapter.work_id,
+                title,
+                workCategory || 'Story',
+                currentChapterIndex,
+                getCurrentReaderPageNumber()
+            );
         };
     }
 
@@ -3376,7 +3414,6 @@ categoryBtns.forEach((btn) => {
 
 function showCatalog() {
     void flushReadingProgress();
-    void refreshResumeReadingButton();
     invalidateR2ComicReaderSession();
     exitReaderFullScreen();
     clearNonComicPageFlip();
@@ -3387,6 +3424,7 @@ function showCatalog() {
     catalogView.classList.remove('hidden');
     document.querySelector('header')?.classList.remove('hidden');
     window.scrollTo(0, 0);
+    void refreshResumeReadingButton();
 }
 
 backToCatalogBtn.addEventListener('click', showCatalog);
@@ -3441,35 +3479,16 @@ if (drawerThemeBtn) {
     });
 }
 
-fontIncreaseBtn.addEventListener('click', () => {
-    if (currentFontSize < 28) {
-        currentFontSize += 2;
-        updateFontSize();
-    }
-});
-
-fontDecreaseBtn.addEventListener('click', () => {
-    if (currentFontSize > 14) {
-        currentFontSize -= 2;
-        updateFontSize();
-    }
-});
+function changeReaderFontSize(amount) {
+    currentFontSize = Math.max(8, Math.min(28, currentFontSize + amount));
+    localStorage.setItem('gleanword_font_size', String(currentFontSize));
+    updateFontSize();
+}
 
 function updateFontSize() {
     document.documentElement.style.setProperty('--font-size-reader', `${currentFontSize}px`);
-    if (fontSizeLabel) fontSizeLabel.textContent = `${currentFontSize}px`;
-    const fullscreenFontLabel = document.getElementById('fullscreen-font-label');
-    if (fullscreenFontLabel) fullscreenFontLabel.textContent = `${currentFontSize}px`;
-
-    // Apply font size directly to reader body and text elements
-    const readerBody = document.getElementById('reader-body');
-    if (readerBody) {
-        readerBody.style.fontSize = `${currentFontSize}px`;
-        readerBody.querySelectorAll('p, span, div, blockquote').forEach(el => {
-            el.style.fontSize = `${currentFontSize}px`;
-        });
-    }
-    reflowNonComicReader();
+    applyReaderPreferences();
+    requestAnimationFrame(reflowNonComicReader);
 }
 
 fetchWorks('all');
@@ -4833,7 +4852,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             if (isComic) {
-                // --- COMIC UPLOAD PATH ---
                 const generatedSlug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-');
                 await ensureWorkTitleAvailable(activeSupabase, title, generatedSlug);
 
@@ -5212,13 +5230,14 @@ function showReadingListModal() {
         listContentHtml = '<ul style="list-style:none; padding:0; margin:0; text-align:left;">';
         savedList.forEach((item, index) => {
             const savedChapterIdx = item.chapterIndex || 0;
+            const savedPageNumber = Number(item.pageNumber) || 0;
             listContentHtml += `
         <li style="display:flex; justify-content:space-between; align-items:center; padding:12px; background:#2a2a3c; margin-bottom:8px; border-radius:8px;">
-          <div style="cursor:pointer; flex-grow:1;" onclick="openBookFromReadingList('${item.id}', ${savedChapterIdx})">
+          <div style="cursor:pointer; flex-grow:1;" data-reading-list-open="${item.id}" data-chapter-index="${savedChapterIdx}" data-page-number="${savedPageNumber}">
             <strong style="color:#fff; font-size:14px; display:block;">${item.title}</strong>
             <span style="font-size:11px; color:#aaa; text-transform:capitalize;">${item.category || 'Story'}</span>
           </div>
-          <button onclick="removeReadingListItem(${index})" style="background:transparent; border:none; color:#ff5555; cursor:pointer; font-weight:bold; font-size:16px; padding:4px 8px;">✕</button>
+          <button type="button" data-reading-list-remove="${index}" style="background:transparent; border:none; color:#ff5555; cursor:pointer; font-weight:bold; font-size:16px; padding:4px 8px;">✕</button>
         </li>
       `;
         });
@@ -5241,6 +5260,21 @@ function showReadingListModal() {
     if (existing) existing.remove();
 
     document.body.insertAdjacentHTML('beforeend', modalHtml);
+    const modal = document.getElementById('reading-list-modal');
+    modal?.querySelectorAll('[data-reading-list-open]').forEach(entry => {
+        entry.addEventListener('click', () => {
+            void openBookFromReadingList(
+                entry.dataset.readingListOpen,
+                Number(entry.dataset.chapterIndex) || 0,
+                Number(entry.dataset.pageNumber) || 0
+            );
+        });
+    });
+    modal?.querySelectorAll('[data-reading-list-remove]').forEach(button => {
+        button.addEventListener('click', () => {
+            removeReadingListItem(Number(button.dataset.readingListRemove));
+        });
+    });
 }
 
 async function showSavedBooksModal() {
@@ -5341,9 +5375,10 @@ async function showSavedBooksModal() {
     }
 }
 
-async function openBookFromReadingList(workId, targetChapterIndex = 0) {
+async function openBookFromReadingList(workId, targetChapterIndex = 0, targetPageNumber = 0) {
     const modal = document.getElementById('reading-list-modal');
     if (modal) modal.remove();
+    if (typeof closeDrawer === 'function') closeDrawer();
 
     try {
         const { data: work, error } = await supabaseClient
@@ -5357,12 +5392,26 @@ async function openBookFromReadingList(workId, targetChapterIndex = 0) {
             return;
         }
 
-        await openReaderForWork(work);
-
-        if (typeof currentWorkChapters !== 'undefined' && currentWorkChapters.length > targetChapterIndex) {
-            currentChapterIndex = targetChapterIndex;
-            renderCurrentChapter();
-        }
+        const chapterIndex = Math.max(0, Number(targetChapterIndex) || 0);
+        const matchingLocalProgress = getLocalProgressEntries(workId)
+            .filter(progress => Number(progress.chapter_index) === chapterIndex)
+            .sort((left, right) =>
+                readingProgressTimestamp(right.last_read_at) -
+                readingProgressTimestamp(left.last_read_at))[0];
+        const resumeProgress = {
+            ...(matchingLocalProgress || {}),
+            work_id: workId,
+            work_type: work.category || 'book',
+            chapter_index: chapterIndex,
+            chapter_label: matchingLocalProgress?.chapter_label || '',
+            page_number: Math.max(1, Number(targetPageNumber) ||
+                Number(matchingLocalProgress?.page_number) || 1),
+            total_pages: matchingLocalProgress?.total_pages || null,
+            last_read_at: matchingLocalProgress?.last_read_at || new Date().toISOString(),
+            work_title: work.title,
+            work_category: work.category
+        };
+        await openReaderForWork(work, { resumeProgress });
     } catch (err) {
         console.error('Error opening book from list:', err);
     }
@@ -6646,15 +6695,35 @@ async function loadChaptersIntoSidebar(workId) {
     }
 }
 
-function toggleBookmark(workId, title, category, chapterIndex = 0) {
+function getCurrentReaderPageNumber() {
+    const body = document.getElementById('reader-body');
+    if (!body) return 1;
+    if (currentReaderIsComic) {
+        const surfacePage = Number(activeComicZoomSurface()?.dataset.comicPageNumber);
+        if (surfacePage > 0) return surfacePage;
+        try {
+            return Math.max(1, Number(localStorage.getItem(`r2-comic-last-page:${currentReaderWork?.id}`)) || 1);
+        } catch (error) {
+            console.warn('Could not read the current comic page for bookmarking:', error);
+            return 1;
+        }
+    }
+    if (currentReadingLayout === 'horizontal') return nonComicHorizontalPageIndex + 1;
+    return Math.max(1, Math.floor(body.scrollTop / Math.max(1, body.clientHeight)) + 1);
+}
+
+function toggleBookmark(workId, title, category, chapterIndex = 0, pageNumber = 1) {
     let savedList = JSON.parse(localStorage.getItem('gleanword_reading_list') || '[]');
 
     const existingIndex = savedList.findIndex(item => item.id === workId);
-    const targetChapterIdx = typeof currentChapterIndex !== 'undefined' ? currentChapterIndex : chapterIndex;
+    const targetChapterIdx = Math.max(0, Number(chapterIndex) || 0);
+    const targetPageNumber = Math.max(1, Number(pageNumber) || 1);
 
     if (existingIndex > -1) {
         savedList[existingIndex].chapterIndex = targetChapterIdx;
+        savedList[existingIndex].pageNumber = targetPageNumber;
         savedList[existingIndex].title = title;
+        savedList[existingIndex].category = category;
         savedList[existingIndex].addedAt = new Date().toISOString();
         alert(`Reading list updated for "${title}"! 🔖`);
     } else {
@@ -6663,6 +6732,7 @@ function toggleBookmark(workId, title, category, chapterIndex = 0) {
             title: title,
             category: category,
             chapterIndex: targetChapterIdx,
+            pageNumber: targetPageNumber,
             addedAt: new Date().toISOString()
         });
         alert(`Saved "${title}" to your Reading List! 📚`);
@@ -6679,6 +6749,10 @@ function applyReaderPreferences() {
     if (readerBody) {
         readerBody.style.fontFamily = currentFontFamily;
         readerBody.style.lineHeight = currentLineHeight;
+        readerBody.style.fontSize = `${currentFontSize}px`;
+        readerBody.querySelectorAll('p, span, div, blockquote').forEach(element => {
+            element.style.fontSize = `${currentFontSize}px`;
+        });
     }
 }
 
@@ -6744,12 +6818,12 @@ function showReaderPreferencesModal() {
     document.body.insertAdjacentHTML('beforeend', modalHtml);
 
     document.getElementById('pref-font-dec').addEventListener('click', () => {
-        if (fontDecreaseBtn) fontDecreaseBtn.click();
+        changeReaderFontSize(-2);
         document.getElementById('pref-font-size-label').textContent = `${currentFontSize}px`;
     });
 
     document.getElementById('pref-font-inc').addEventListener('click', () => {
-        if (fontIncreaseBtn) fontIncreaseBtn.click();
+        changeReaderFontSize(2);
         document.getElementById('pref-font-size-label').textContent = `${currentFontSize}px`;
     });
 

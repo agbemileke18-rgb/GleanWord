@@ -1,10 +1,10 @@
-const CACHE_NAME = 'gleanword-v90';
+const CACHE_NAME = 'gleanword-v95';
 const ASSETS_TO_CACHE = [
     '/',
     '/index.html',
     '/404.html',
-    '/novel.css?v=82',
-    '/novel.js?v=90',
+    '/novel.css?v=85',
+    '/novel.js?v=95',
     '/manifest.json',
     '/novel-192.png',
     '/novel-512.png'

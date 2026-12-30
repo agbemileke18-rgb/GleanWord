@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>GleanWord - Novels, Poetry & Grammar</title>
-  <link rel="stylesheet" href="novel.css?v=82">
+  <link rel="stylesheet" href="novel.css?v=85">
   <link rel="manifest" href="manifest.json" />
 </head>
 
@@ -38,12 +38,22 @@
   <main id="reader-view" class="container hidden">
     <div class="reader-top-chrome">
       <div class="reader-toolbar">
-        <button id="back-to-catalog" class="btn-secondary">← Catalog</button>
-        <div class="font-controls">
-          <button id="font-decrease" class="btn-sm">A-</button>
-          <span id="font-size-label">18px</span>
-          <button id="font-increase" class="btn-sm">A+</button>
-        </div>
+        <button id="back-to-catalog" class="btn-secondary" type="button" aria-label="Back to Catalog" title="Back to Catalog">
+          <span class="reader-control-icon" aria-hidden="true">←</span><span class="reader-control-label">Catalog</span>
+        </button>
+        <button id="reader-preferences-btn" class="btn-secondary" type="button" aria-label="Reader Preferences" title="Reader Preferences" hidden>
+          <span class="reader-control-icon" aria-hidden="true">☷</span><span class="reader-control-label">Preferences</span>
+        </button>
+        <button id="reader-fullscreen-btn" class="btn-secondary" type="button" aria-label="Full Screen" title="Full Screen">
+          <span class="reader-control-icon" aria-hidden="true">⛶</span><span class="reader-control-label">Full Screen</span>
+        </button>
+        <button id="reader-bookmark-btn" class="icon-btn" type="button" title="Bookmark this story" aria-label="Bookmark this story">
+          <span class="reader-control-icon" aria-hidden="true">🔖</span><span class="reader-control-label">Bookmark</span>
+        </button>
+        <button id="reader-theme-toggle" class="icon-btn reader-theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark/light mode">
+          <span class="reader-theme-icon reader-control-icon" aria-hidden="true">☾</span>
+          <span class="reader-theme-label reader-control-label">Dark</span>
+        </button>
       </div>
 
       <div class="reader-header">
@@ -74,6 +84,20 @@
     <div class="page-nav" style="display: flex; justify-content: space-between; margin-top: 15px; margin-bottom: 25px;">
       <button id="page-left-btn" class="btn-secondary">← Prev</button>
       <button id="page-right-btn" class="btn-secondary">Next →</button>
+    </div>
+
+    <div id="fullscreen-reader-controls" class="fullscreen-reader-controls" hidden>
+      <button id="fullscreen-page-prev" type="button" class="btn-secondary">← Prev</button>
+      <button id="fullscreen-preferences-btn" type="button" class="btn-secondary" hidden>Preferences</button>
+      <div class="comic-zoom-controls" aria-label="Comic zoom controls" hidden>
+        <button type="button" data-comic-zoom="out" aria-label="Zoom out">−</button>
+        <button type="button" data-comic-zoom="reset" aria-label="Reset comic zoom">100%</button>
+        <button type="button" data-comic-zoom="in" aria-label="Zoom in">+</button>
+      </div>
+      <button id="fullscreen-theme-toggle" type="button" class="icon-btn" aria-label="Toggle dark mode">Dark</button>
+      <button id="fullscreen-bookmark-btn" type="button" class="icon-btn">🔖 Bookmark</button>
+      <button id="fullscreen-exit-btn" type="button" class="btn-secondary">Exit Full Screen</button>
+      <button id="fullscreen-page-next" type="button" class="btn-secondary">Next →</button>
     </div>
 
     <div id="paywall-banner" class="paywall-overlay hidden">
@@ -155,7 +179,7 @@
     </div>
   </div>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script type="module" src="novel.js?v=90"></script>
+  <script type="module" src="novel.js?v=95"></script>
 </body>
 
 </html>
