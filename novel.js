@@ -2102,31 +2102,6 @@ function handleSwipeGesture() {
     }
 }
 
-function showPaymentSuccessModal() {
-    const modalHtml = `
-    <div id="payment-success-modal" style="position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.75); display:flex; align-items:center; justify-content:center; z-index:9999; padding:20px;">
-      <div style="background:#1e1e2e; color:#fff; padding:28px; border-radius:16px; max-width:400px; width:100%; text-align:center; box-shadow:0 10px 30px rgba(0,0,0,0.5); border:1px solid #333;">
-        <div style="font-size:40px; margin-bottom:10px;">🎉</div>
-        <h3 style="margin:0 0 10px 0; color:#4caf50; font-size:22px;">Payment Successful!</h3>
-        <p style="color:#ccc; font-size:14px; line-height:1.5;">Thank you for subscribing to GleanWord Premium!</p>
-        <div style="background:#2a2a3c; padding:12px; border-radius:8px; margin:15px 0; text-align:left; font-size:13px; color:#e0e0e0;">
-          💡 <strong>Next Step:</strong> Please <strong>Sign In</strong> using the email you just paid with to unlock your chapters.
-        </div>
-        <button id="modal-signin-btn" style="background:#4caf50; color:#fff; border:none; padding:12px 24px; border-radius:8px; cursor:pointer; font-weight:bold; width:100%; font-size:15px;">Sign In Now</button>
-      </div>
-    </div>
-  `;
-    document.body.insertAdjacentHTML('beforeend', modalHtml);
-
-    document.getElementById('modal-signin-btn').onclick = function () {
-        document.getElementById('payment-success-modal').remove();
-        if (typeof closeDrawer === 'function') closeDrawer();
-        if (typeof promptSubscriberSignIn === 'function') {
-            promptSubscriberSignIn();
-        }
-    };
-}
-
 const categorySelect = document.getElementById('modal-corpus-category');
 const textContentContainer = document.getElementById('text-content-container');
 const comicUploadBox = document.getElementById('comicUploadContainer');
@@ -2299,71 +2274,278 @@ document.getElementById('closeComicViewer').addEventListener('click', () => {
     document.getElementById('comicViewerModal').style.display = 'none';
 });
 
-function payWithPaystack(userEmail) {
-    if (typeof PaystackPop === 'undefined') {
-        alert("Paystack SDK failed to load. Please check your internet connection.");
-        return;
-    }
+const PENDING_CHECKOUT_ACTION_KEY = 'pending_checkout_action';
+const CHECKOUT_SUBSCRIPTION_PLAN_ID = 'premium-monthly';
+const checkoutOtpModal = document.getElementById('checkoutOtpModal');
+const checkoutOtpEmail = document.getElementById('checkoutOtpEmail');
+const checkoutOtpCode = document.getElementById('checkoutOtpCode');
+const checkoutOtpCodeSection = document.getElementById('checkoutOtpCodeSection');
+const checkoutOtpError = document.getElementById('checkoutOtpError');
+const sendCheckoutOtpButton = document.getElementById('sendCheckoutOtpBtn');
+const resendCheckoutOtpButton = document.getElementById('resendCheckoutOtpBtn');
+const verifyCheckoutOtpButton = document.getElementById('verifyCheckoutOtpBtn');
+let pendingCheckoutAction = null;
+let checkoutOtpEmailValue = '';
+let checkoutInitializationInProgress = false;
+let checkoutOtpCooldownInterval = null;
 
-    localStorage.setItem('pending_payment_email', userEmail);
-    localStorage.setItem('pending_payment_type', 'subscription');
+function setCheckoutOtpError(message = '') {
+    if (checkoutOtpError) checkoutOtpError.textContent = message;
+}
 
+function setPendingCheckoutAction(action) {
+    pendingCheckoutAction = action;
     try {
-        const handler = PaystackPop.setup({
-            key: 'pk_live_d7daec8fa68494d3a0f624f8a1d61f9b3695b76b',
-            email: userEmail,
-            amount: 1000 * 100,
-            currency: 'NGN',
-            plan: 'PLN_ztae9rndjeto3kr',
-            ref: 'sub_' + Math.floor((Math.random() * 1000000000) + 1),
-            callback: function (response) {
-                showPaymentSuccessModal();
-            },
-            onClose: function () {
-            }
-        });
-        handler.openIframe();
-    } catch (err) {
-        console.error("PaystackPop setup error:", err);
-        alert("Could not open payment window: " + err.message);
+        sessionStorage.setItem(PENDING_CHECKOUT_ACTION_KEY, JSON.stringify(action));
+    } catch (error) {
+        console.warn('Could not save the pending checkout action:', error);
     }
 }
 
-let isProcessingPayment = false;
-
-async function initiateSubscription() {
-    if (isProcessingPayment) return;
-    isProcessingPayment = true;
-
+function clearPendingCheckoutAction() {
+    pendingCheckoutAction = null;
     try {
-        let userEmail = null;
-
-        if (typeof supabaseClient !== 'undefined' && supabaseClient.auth) {
-            const { data } = await supabaseClient.auth.getUser();
-            userEmail = data?.user?.email;
-        }
-
-        if (userEmail) {
-            payWithPaystack(userEmail);
-            return;
-        }
-
-        showEmailModal("Subscribe", "Enter your email address to subscribe:", (email) => {
-            isProcessingPayment = false;
-            if (email && email.includes('@')) {
-                payWithPaystack(email.trim().toLowerCase());
-            } else if (email) {
-                alert("Please enter a valid email address.");
-            }
-        });
-
-    } catch (err) {
-        console.error("Subscription error:", err);
-    } finally {
-        setTimeout(() => {
-            isProcessingPayment = false;
-        }, 1000);
+        sessionStorage.removeItem(PENDING_CHECKOUT_ACTION_KEY);
+    } catch (error) {
+        console.warn('Could not clear the pending checkout action:', error);
     }
+}
+
+function getStoredCheckoutAction() {
+    if (pendingCheckoutAction) return pendingCheckoutAction;
+    try {
+        const action = JSON.parse(sessionStorage.getItem(PENDING_CHECKOUT_ACTION_KEY) || 'null');
+        if (action?.type === 'book' && typeof action.workId === 'string') return action;
+        if (action?.type === 'subscription' && typeof action.planId === 'string') return action;
+    } catch (error) {
+        console.warn('Could not restore the pending checkout action:', error);
+    }
+    return null;
+}
+
+function showCheckoutOtpModal(email = '') {
+    if (!checkoutOtpModal) {
+        alert('Email verification is unavailable. Please refresh and try again.');
+        return;
+    }
+    setCheckoutOtpError();
+    checkoutOtpEmailValue = '';
+    if (checkoutOtpEmail) {
+        checkoutOtpEmail.value = email;
+        checkoutOtpEmail.readOnly = false;
+    }
+    if (checkoutOtpCode) checkoutOtpCode.value = '';
+    if (checkoutOtpCodeSection) checkoutOtpCodeSection.hidden = true;
+    if (sendCheckoutOtpButton) sendCheckoutOtpButton.hidden = false;
+    if (resendCheckoutOtpButton) resendCheckoutOtpButton.hidden = true;
+    if (verifyCheckoutOtpButton) verifyCheckoutOtpButton.hidden = true;
+    checkoutOtpModal.style.display = 'flex';
+    checkoutOtpEmail?.focus();
+}
+
+function hideCheckoutOtpModal() {
+    if (checkoutOtpModal) checkoutOtpModal.style.display = 'none';
+    if (checkoutOtpCooldownInterval) {
+        clearInterval(checkoutOtpCooldownInterval);
+        checkoutOtpCooldownInterval = null;
+    }
+}
+
+function startCheckoutOtpCooldown(email) {
+    const key = `checkout_otp_last_sent:${email}`;
+    const updateCountdown = () => {
+        let sentAt = 0;
+        try {
+            sentAt = Number(sessionStorage.getItem(key)) || 0;
+        } catch (error) {
+            console.warn('Could not read the email verification resend cooldown:', error);
+        }
+        const remainingSeconds = Math.max(0, Math.ceil((sentAt + 60000 - Date.now()) / 1000));
+        if (resendCheckoutOtpButton) {
+            resendCheckoutOtpButton.disabled = remainingSeconds > 0;
+            resendCheckoutOtpButton.textContent = remainingSeconds > 0
+                ? `Resend code in ${remainingSeconds}s`
+                : 'Resend code';
+        }
+        if (remainingSeconds === 0 && checkoutOtpCooldownInterval) {
+            clearInterval(checkoutOtpCooldownInterval);
+            checkoutOtpCooldownInterval = null;
+        }
+    };
+    if (checkoutOtpCooldownInterval) clearInterval(checkoutOtpCooldownInterval);
+    updateCountdown();
+    checkoutOtpCooldownInterval = setInterval(updateCountdown, 1000);
+}
+
+async function sendCheckoutOtp() {
+    const email = String(checkoutOtpEmail?.value || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        setCheckoutOtpError('Enter a valid email address.');
+        return;
+    }
+    const cooldownKey = `checkout_otp_last_sent:${email}`;
+    let lastSentAt = 0;
+    try {
+        lastSentAt = Number(sessionStorage.getItem(cooldownKey)) || 0;
+    } catch (error) {
+        console.warn('Could not check the email verification resend cooldown:', error);
+    }
+    if (Date.now() - lastSentAt < 60000) {
+        setCheckoutOtpError('Please wait 60 seconds before requesting another code.');
+        startCheckoutOtpCooldown(email);
+        return;
+    }
+
+    setCheckoutOtpError();
+    if (sendCheckoutOtpButton) sendCheckoutOtpButton.disabled = true;
+    if (resendCheckoutOtpButton) resendCheckoutOtpButton.disabled = true;
+    try {
+        const { error } = await supabaseClient.auth.signInWithOtp({
+            email,
+            options: { shouldCreateUser: true }
+        });
+        if (error) throw error;
+
+        checkoutOtpEmailValue = email;
+        if (checkoutOtpEmail) checkoutOtpEmail.readOnly = true;
+        if (checkoutOtpCodeSection) checkoutOtpCodeSection.hidden = false;
+        if (sendCheckoutOtpButton) sendCheckoutOtpButton.hidden = true;
+        if (resendCheckoutOtpButton) resendCheckoutOtpButton.hidden = false;
+        if (verifyCheckoutOtpButton) verifyCheckoutOtpButton.hidden = false;
+        try {
+            sessionStorage.setItem(cooldownKey, String(Date.now()));
+        } catch (error) {
+            console.warn('Could not save the email verification resend cooldown:', error);
+        }
+        startCheckoutOtpCooldown(email);
+        checkoutOtpCode?.focus();
+    } catch (error) {
+        console.error('Checkout OTP send failed:', error);
+        setCheckoutOtpError(error.message || 'Could not send the verification code. Please try again.');
+    } finally {
+        if (sendCheckoutOtpButton) sendCheckoutOtpButton.disabled = false;
+        if (resendCheckoutOtpButton && !resendCheckoutOtpButton.disabled) {
+            resendCheckoutOtpButton.disabled = false;
+        }
+    }
+}
+
+async function initializeCheckoutAction(action, session) {
+    if (checkoutInitializationInProgress) return;
+    if (!session?.access_token) {
+        showCheckoutOtpModal();
+        return;
+    }
+    checkoutInitializationInProgress = true;
+    const requestBody = action.type === 'book'
+        ? { type: 'book', workId: action.workId }
+        : { type: 'subscription', planId: action.planId };
+    try {
+        const response = await fetch(`${BACKEND_API_BASE_URL}/payments/initialize`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${session.access_token}`
+            },
+            body: JSON.stringify(requestBody)
+        });
+        const checkout = await readBackendApiResponse(response, 'Start Paystack checkout');
+        if (typeof checkout.authorization_url !== 'string' || !checkout.authorization_url) {
+            throw new Error('Paystack did not return a checkout URL.');
+        }
+        clearPendingCheckoutAction();
+        window.location.assign(checkout.authorization_url);
+    } catch (error) {
+        console.error('Could not initialize Paystack checkout:', error);
+        alert(error.message || 'Could not start checkout. Please try again.');
+    } finally {
+        checkoutInitializationInProgress = false;
+    }
+}
+
+async function beginCheckoutAction(action) {
+    setPendingCheckoutAction(action);
+    const { data: { session }, error } = await supabaseClient.auth.getSession();
+    if (error) {
+        console.error('Could not read the current checkout session:', error);
+        showCheckoutOtpModal();
+        setCheckoutOtpError(error.message || 'Could not check your sign-in status.');
+        return;
+    }
+    if (session?.access_token) {
+        await initializeCheckoutAction(action, session);
+    } else {
+        showCheckoutOtpModal();
+    }
+}
+
+async function verifyCheckoutOtp() {
+    const token = String(checkoutOtpCode?.value || '').trim();
+    if (!checkoutOtpEmailValue || !/^\d{6}$/.test(token)) {
+        setCheckoutOtpError('Enter the 6-digit code sent to your email.');
+        return;
+    }
+    setCheckoutOtpError();
+    if (verifyCheckoutOtpButton) verifyCheckoutOtpButton.disabled = true;
+    try {
+        const { data, error } = await supabaseClient.auth.verifyOtp({
+            email: checkoutOtpEmailValue,
+            token,
+            type: 'email'
+        });
+        if (error) throw error;
+        const session = data.session || (await supabaseClient.auth.getSession()).data.session;
+        if (!session?.access_token || session.user?.email?.trim().toLowerCase() !== checkoutOtpEmailValue) {
+            throw new Error('Email verification did not create a matching signed-in session.');
+        }
+
+        const action = getStoredCheckoutAction();
+        if (!action) throw new Error('Your checkout request expired. Please select Buy or Subscribe again.');
+        hideCheckoutOtpModal();
+        await initializeCheckoutAction(action, session);
+    } catch (error) {
+        console.error('Checkout OTP verification failed:', error);
+        setCheckoutOtpError(error.message || 'That code is invalid or expired. Check it and try again.');
+    } finally {
+        if (verifyCheckoutOtpButton) verifyCheckoutOtpButton.disabled = false;
+    }
+}
+
+sendCheckoutOtpButton?.addEventListener('click', () => void sendCheckoutOtp());
+resendCheckoutOtpButton?.addEventListener('click', () => void sendCheckoutOtp());
+verifyCheckoutOtpButton?.addEventListener('click', () => void verifyCheckoutOtp());
+document.getElementById('cancelCheckoutOtpBtn')?.addEventListener('click', () => {
+    hideCheckoutOtpModal();
+    clearPendingCheckoutAction();
+});
+checkoutOtpCode?.addEventListener('keydown', event => {
+    if (event.key === 'Enter') {
+        event.preventDefault();
+        void verifyCheckoutOtp();
+    }
+});
+
+window.addEventListener('DOMContentLoaded', async () => {
+    const action = getStoredCheckoutAction();
+    if (!action) return;
+    const { data: { session }, error } = await supabaseClient.auth.getSession();
+    if (error) {
+        console.error('Could not resume the pending checkout:', error);
+        showCheckoutOtpModal();
+        return;
+    }
+    if (session?.access_token) {
+        await initializeCheckoutAction(action, session);
+    } else {
+        showCheckoutOtpModal();
+    }
+});
+
+function initiateSubscription() {
+    return beginCheckoutAction({
+        type: 'subscription',
+        planId: CHECKOUT_SUBSCRIPTION_PLAN_ID
+    });
 }
 
 document.addEventListener('click', (e) => {
@@ -3126,8 +3308,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const code = input ? input.value.trim() : '';
 
             const emailToUse = currentPendingEmail ||
-                (document.getElementById('otpEmailDisplay')?.textContent || '').trim() ||
-                localStorage.getItem('pending_subscription_email');
+                (document.getElementById('otpEmailDisplay')?.textContent || '').trim();
 
             if (code.length === 6 && emailToUse) {
                 await verifyOtpCode(emailToUse, code);
@@ -3188,25 +3369,7 @@ async function verifyOtpCode(userEmail, token) {
                 }
             }
 
-            const rawPending = localStorage.getItem('pending_subscription_email');
-            const pendingPaymentEmail = rawPending ? rawPending.trim().toLowerCase() : null;
-
-            if (pendingPaymentEmail && (pendingPaymentEmail === emailToVerify || pendingPaymentEmail === activeUser.email?.toLowerCase())) {
-                const { error: updateError } = await supabaseClient
-                    .from('profiles')
-                    .update({ is_subscribed: true })
-                    .eq('id', activeUser.id);
-
-                if (updateError) {
-                    console.error("Supabase profile upgrade error:", updateError);
-                    alert("Signed in, but failed to upgrade subscription: " + updateError.message);
-                } else {
-                    localStorage.removeItem('pending_subscription_email');
-                    alert("Payment verified successfully! Welcome to GleanWord Premium 🎉");
-                }
-            } else {
-                alert("Successfully signed in! Welcome back 🎉");
-            }
+            alert("Successfully signed in! Welcome back 🎉");
 
             hideOtpModal();
 
@@ -3253,11 +3416,7 @@ supabaseClient.auth.onAuthStateChange(async (event, session) => {
 });
 
 async function handleSubscriptionFlow(userEmail) {
-    if (userEmail && userEmail.includes('@')) {
-        payWithPaystack(userEmail.trim().toLowerCase());
-    } else {
-        alert("Please enter a valid email address.");
-    }
+    return initiateSubscription();
 }
 
 let deferredPrompt;
@@ -5001,221 +5160,19 @@ function openResearchReader(guide) {
     }
 
     readerContainer.innerHTML = contentToDisplay;
-
-    const payBtn = document.getElementById('paystackTriggerBtn');
-    if (payBtn) {
-        payBtn.addEventListener('click', () => {
-            initializePaystackPayment();
-        });
-    }
 }
 
 document.addEventListener('DOMContentLoaded', () => {
     fetchResearchGuides();
 });
 
-async function triggerIndividualPurchase(work) {
-    const activeSupabase = window.supabaseClient || supabaseClient;
-    const { data: { session } } = await activeSupabase.auth.getSession();
-
-    let userEmail = session?.user?.email;
-
-    if (userEmail) {
-        executeBookPayment(userEmail, work);
-    } else {
-        const modalTitle = document.querySelector('#emailModal h3') || document.querySelector('.email-modal-title');
-        if (modalTitle) modalTitle.textContent = "Complete Your Purchase";
-
-        onEmailSubmitCallback = (enteredEmail) => {
-            if (!enteredEmail) return;
-            executeBookPayment(enteredEmail, work);
-        };
-
-        const emailModal = document.getElementById('emailModal');
-        if (emailModal) {
-            emailModal.style.display = 'flex';
-        }
+function triggerIndividualPurchase(work) {
+    if (!work?.id) {
+        alert('This book could not be identified for checkout.');
+        return;
     }
+    return beginCheckoutAction({ type: 'book', workId: work.id });
 }
-
-async function executeBookPayment(userEmail, work) {
-
-    const activeSupabase = window.supabaseClient || supabaseClient;
-    const { data: { session } } = await activeSupabase.auth.getSession();
-    const currentUserId = session?.user?.id;
-
-
-    if (currentUserId && work.author_id === currentUserId) {
-        if (typeof openReaderForWork === 'function') {
-            await openReaderForWork(work);
-        } else if (typeof openWorkReader === 'function') {
-            await openWorkReader(work);
-        } else {
-            alert('Access granted: You are the author of this work.');
-        }
-        return;
-    }
-
-    const priceInNaira = work.price;
-
-    if (!priceInNaira || priceInNaira <= 0) {
-        alert('Invalid price set for this book. Please contact support or the author.');
-        return;
-    }
-
-    let authorProfile = Array.isArray(work.profiles) ? work.profiles[0] : work.profiles;
-
-    if (!authorProfile && work.author_id) {
-        const activeSupabase = window.supabaseClient || supabaseClient;
-        const { data: profileData } = await activeSupabase
-            .from('profiles')
-            .select('paystack_subaccount_code, payout_region, intl_payout_details')
-            .eq('id', work.author_id)
-            .maybeSingle();
-
-        authorProfile = profileData;
-    }
-
-    const authorSubaccount = authorProfile?.payout_region === 'international'
-        ? null
-        : authorProfile?.paystack_subaccount_code;
-    const hasInternationalPayout = authorProfile?.payout_region === 'international' &&
-        authorProfile?.intl_payout_details;
-
-    if (!authorSubaccount && !hasInternationalPayout) {
-        alert('Error: This author does not have a payout account configured yet. Payment halted to protect revenue split.');
-        return;
-    }
-
-    const priceInKobo = priceInNaira * 100;
-
-    if (typeof PaystackPop === 'undefined') {
-        alert("Paystack SDK is not loaded. Please check your internet connection or script tags.");
-        return;
-    }
-
-    localStorage.setItem('pending_payment_email', userEmail);
-    localStorage.setItem('pending_payment_type', 'book');
-
-    const handler = PaystackPop.setup({
-        key: 'pk_live_d7daec8fa68494d3a0f624f8a1d61f9b3695b76b',
-        email: userEmail,
-        amount: priceInKobo,
-        currency: 'NGN',
-        ...(authorSubaccount ? { subaccount: authorSubaccount } : {}),
-        metadata: {
-            corpus_id: work.id,
-            book_title: work.title,
-            custom_fields: [
-                {
-                    display_name: "Book Title",
-                    variable_name: "book_title",
-                    value: work.title
-                }
-            ]
-        },
-        callback: function (response) {
-
-            (async () => {
-                trackEvent('purchase', {
-                    transaction_id: response.reference,
-                    book_id: work.id,
-                    book_title: work.title,
-                    value: priceInNaira,
-                    currency: 'NGN'
-                });
-                const buyerEmail = response.customer && response.customer.email ? response.customer.email : userEmail;
-                const activeSupabase = window.supabaseClient || supabaseClient;
-                const { data: { session } } = await activeSupabase.auth.getSession();
-
-                if (!session) {
-                    showPurchaseSuccessModal(buyerEmail);
-                } else {
-                    alert('Payment successful! Your book has been unlocked in your library.');
-                }
-
-                setTimeout(() => {
-                    if (typeof fetchWorks === 'function') fetchWorks(activeCategory);
-                }, 2000);
-            })();
-        },
-        onClose: function () {
-        }
-    });
-
-    trackEvent('begin_checkout', {
-        book_id: work.id,
-        book_title: work.title,
-        value: priceInNaira,
-        currency: 'NGN'
-    });
-    handler.openIframe();
-}
-
-function showPurchaseSuccessModal(email) {
-    const modalHtml = `
-        <div id="purchase-success-notice" style="position: fixed; inset: 0; background: rgba(0,0,0,0.6); display: flex; align-items: center; justify-content: center; z-index: 2000;">
-            <div style="background: white; padding: 30px; border-radius: 8px; max-width: 400px; text-align: center; color: #1f2937;">
-                <h3 style="margin-top: 0; color: #059669;">Payment Successful! 🎉</h3>
-                <p style="font-size: 0.95rem; line-height: 1.5;">
-                    Your book is ready! Please sign in using the email you just used: 
-                    <br><strong style="color: #2563eb;">${email}</strong>
-                </p>
-                <button onclick="openLoginModalWithEmail('${email}')" style="background: #2563eb; color: white; border: none; padding: 10px 20px; border-radius: 6px; font-weight: 600; cursor: pointer; margin-top: 15px;">
-                    Sign In Now
-                </button>
-            </div>
-        </div>
-    `;
-    document.body.insertAdjacentHTML('beforeend', modalHtml);
-}
-
-window.openLoginModalWithEmail = function (email) {
-
-    const successNotice = document.getElementById('purchase-success-notice');
-    if (successNotice) {
-        successNotice.remove();
-    }
-
-    const emailInput = document.getElementById('emailModalInput');
-    if (emailInput && email) {
-        emailInput.value = email;
-    }
-
-    onEmailSubmitCallback = async (submittedEmail) => {
-
-        try {
-            const { error } = await supabaseClient.auth.signInWithOtp({
-                email: submittedEmail,
-                options: { shouldCreateUser: true }
-            });
-
-            if (error) {
-                console.error("Supabase OTP Error:", error.message);
-                alert("Error sending code: " + error.message);
-                return;
-            }
-
-            const otpModal = document.getElementById('otpModal');
-            if (otpModal) {
-                otpModal.style.display = 'flex';
-            }
-
-            const emailDisplay = document.getElementById('otpEmailDisplay');
-            if (emailDisplay) {
-                emailDisplay.textContent = submittedEmail;
-            }
-
-        } catch (err) {
-            console.error("Unexpected error:", err);
-        }
-    };
-
-    const modal = document.getElementById('emailModal');
-    if (modal) {
-        modal.style.display = 'flex';
-    }
-};
 
 async function submitBankDetails(userId, userEmail, payoutRegion, payoutDetails) {
     try {
@@ -5567,24 +5524,20 @@ document.getElementById('bank-onboarding-form')?.addEventListener('submit', asyn
 window.addEventListener('DOMContentLoaded', () => {
     const urlParams = new URLSearchParams(window.location.search);
     const paymentRef = urlParams.get('reference') || urlParams.get('trxref');
-    const savedEmail = localStorage.getItem('pending_payment_email');
-    const paymentType = localStorage.getItem('pending_payment_type');
-
-    if (paymentRef && savedEmail) {
-        window.history.replaceState({}, document.title, window.location.pathname);
-
-        localStorage.removeItem('pending_payment_email');
-        localStorage.removeItem('pending_payment_type');
-
-        if (paymentType === 'subscription') {
-            if (typeof showPaymentSuccessModal === 'function') {
-                showPaymentSuccessModal(savedEmail);
-            } else {
-                window.openLoginModalWithEmail(savedEmail);
-            }
-        } else {
-            showPurchaseSuccessModal(savedEmail);
-        }
+    if (paymentRef) {
+        urlParams.delete('reference');
+        urlParams.delete('trxref');
+        urlParams.delete('status');
+        const query = urlParams.toString();
+        window.history.replaceState(
+            {},
+            document.title,
+            `${window.location.pathname}${query ? `?${query}` : ''}`
+        );
+        alert('Paystack has returned you to GleanWord. Your access will unlock after payment confirmation.');
+        window.setTimeout(() => {
+            if (typeof fetchWorks === 'function') fetchWorks(activeCategory);
+        }, 2000);
     }
 });
 
@@ -5633,7 +5586,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (buyBtn) {
                     buyBtn.click();
                 } else {
-                    alert("Please use the 'Buy Work - ₦100' button directly on the handbook card on your homepage to open Paystack.");
+                    alert('Please use the Buy Work button on the handbook card on your homepage to start checkout.');
                 }
             }
         });

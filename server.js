@@ -21,6 +21,8 @@ globalThis.Path2D ||= Path2D;
 const { PDFParse } = require('pdf-parse');
 const app = express();
 
+app.set('trust proxy', 1);
+
 process.on('uncaughtException', error => {
     console.error('[process] Uncaught exception:', error?.stack || error);
     process.exit(1);
@@ -45,6 +47,264 @@ const supabaseAdmin = createClient(
     process.env.SUPABASE_URL,
     process.env.SUPABASE_SERVICE_ROLE_KEY
 );
+
+const checkoutRateLimitBuckets = new Map();
+const CHECKOUT_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const CHECKOUT_USER_RATE_LIMIT = 5;
+const CHECKOUT_IP_RATE_LIMIT = 10;
+
+async function requireVerifiedCheckoutUser(req, res, next) {
+    const authorization = req.headers.authorization || '';
+    const accessToken = authorization.match(/^Bearer\s+(.+)$/i)?.[1];
+    if (!accessToken) return res.status(401).json({ error: 'Sign in before starting checkout.' });
+
+    let user;
+    try {
+        const result = await supabaseAdmin.auth.getUser(accessToken);
+        if (result.error || !result.data?.user) {
+            return res.status(401).json({ error: 'Your session is invalid or has expired. Please sign in again.' });
+        }
+        user = result.data.user;
+    } catch (error) {
+        console.error('Could not validate checkout session:', error);
+        return res.status(503).json({ error: 'Could not validate your session. Please try again.' });
+    }
+    if (!user.email || !user.email_confirmed_at) {
+        return res.status(403).json({ error: 'Verify your email before starting checkout.' });
+    }
+    req.checkoutUser = user;
+    return next();
+}
+
+function rateLimitCheckout(req, res, next) {
+    const now = Date.now();
+    const userKey = `user:${req.checkoutUser.id}`;
+    const ipKey = `ip:${req.ip || req.socket.remoteAddress || 'unknown'}`;
+    const limits = [
+        [userKey, CHECKOUT_USER_RATE_LIMIT],
+        [ipKey, CHECKOUT_IP_RATE_LIMIT]
+    ];
+
+    for (const [key] of limits) {
+        const timestamps = checkoutRateLimitBuckets.get(key) || [];
+        const recent = timestamps.filter(timestamp => now - timestamp < CHECKOUT_RATE_LIMIT_WINDOW_MS);
+        checkoutRateLimitBuckets.set(key, recent);
+    }
+
+    for (const [key, limit] of limits) {
+        if (checkoutRateLimitBuckets.get(key).length >= limit) {
+            return res.status(429).json({ error: 'Too many checkout attempts. Please wait 15 minutes and try again.' });
+        }
+    }
+
+    for (const [key] of limits) checkoutRateLimitBuckets.get(key).push(now);
+
+    if (checkoutRateLimitBuckets.size > 5000) {
+        for (const [key, timestamps] of checkoutRateLimitBuckets) {
+            const active = timestamps.filter(timestamp => now - timestamp < CHECKOUT_RATE_LIMIT_WINDOW_MS);
+            if (active.length) checkoutRateLimitBuckets.set(key, active);
+            else checkoutRateLimitBuckets.delete(key);
+        }
+    }
+    return next();
+}
+
+function getPriceInKobo(price) {
+    const amountInNaira = Number(price);
+    const amountInKobo = amountInNaira * 100;
+    if (!Number.isFinite(amountInNaira) || amountInNaira <= 0 ||
+        !Number.isSafeInteger(amountInKobo) || amountInKobo <= 0) {
+        return null;
+    }
+    return amountInKobo;
+}
+
+function createPaystackReference(prefix) {
+    return `${prefix}_${Date.now()}_${crypto.randomBytes(12).toString('hex')}`;
+}
+
+async function initializePaystackTransaction(payload) {
+    const secretKey = process.env.PAYSTACK_SECRET_KEY;
+    if (!secretKey) {
+        throw Object.assign(new Error('Paystack checkout is not configured.'), { status: 503 });
+    }
+
+    const response = await fetch('https://api.paystack.co/transaction/initialize', {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${secretKey}`,
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(payload)
+    });
+    const result = await response.json();
+    if (!response.ok || !result.status || !result.data?.authorization_url) {
+        console.error('Paystack transaction initialization failed:', result.message || response.statusText);
+        throw Object.assign(new Error('Could not start Paystack checkout. Please try again.'), { status: 502 });
+    }
+    return result.data;
+}
+
+async function verifyPaystackTransaction(reference) {
+    const secretKey = process.env.PAYSTACK_SECRET_KEY;
+    if (!secretKey) throw new Error('Paystack transaction verification is not configured.');
+    const response = await fetch(
+        `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+        { headers: { Authorization: `Bearer ${secretKey}` } }
+    );
+    const result = await response.json();
+    if (!response.ok || !result.status || result.data?.status !== 'success' ||
+        result.data?.reference !== reference) {
+        throw new Error('Paystack transaction verification failed.');
+    }
+    return result.data;
+}
+
+app.post('/api/payments/initialize', requireVerifiedCheckoutUser, rateLimitCheckout, async (req, res) => {
+    try {
+        const user = req.checkoutUser;
+        const { type, workId, planId } = req.body || {};
+        if (!['book', 'subscription'].includes(type)) {
+            return res.status(400).json({ error: 'Choose a valid checkout type.' });
+        }
+
+        if (type === 'book') {
+            if (typeof workId !== 'string' ||
+                !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(workId)) {
+                return res.status(400).json({ error: 'A valid book ID is required.' });
+            }
+            const { data: work, error: workError } = await supabaseAdmin
+                .from('works')
+                .select('id, title, price, author_id, access_type, status')
+                .eq('id', workId)
+                .maybeSingle();
+            if (workError) throw workError;
+            if (!work || work.access_type !== 'purchase' ||
+                !['approved', 'Approved'].includes(work.status)) {
+                return res.status(404).json({ error: 'This paid book is not available for purchase.' });
+            }
+            if (work.author_id === user.id) {
+                return res.status(409).json({ error: 'Authors already have access to their own books.' });
+            }
+            const amount = getPriceInKobo(work.price);
+            if (!amount) return res.status(409).json({ error: 'This book has an invalid price and cannot be purchased.' });
+
+            const { data: existingPurchase, error: purchaseError } = await supabaseAdmin
+                .from('user_purchases')
+                .select('id')
+                .eq('user_id', user.id)
+                .eq('corpus_id', work.id)
+                .limit(1)
+                .maybeSingle();
+            if (purchaseError) throw purchaseError;
+            if (existingPurchase) return res.status(409).json({ error: 'You already own this book.' });
+
+            const { data: authorProfile, error: profileError } = await supabaseAdmin
+                .from('profiles')
+                .select('paystack_subaccount_code, payout_region, intl_payout_details')
+                .eq('id', work.author_id)
+                .maybeSingle();
+            if (profileError) throw profileError;
+
+            const subaccount = authorProfile?.payout_region === 'international'
+                ? null
+                : authorProfile?.paystack_subaccount_code;
+            const hasInternationalPayout = authorProfile?.payout_region === 'international' &&
+                Boolean(authorProfile?.intl_payout_details);
+            if (!subaccount && !hasInternationalPayout) {
+                return res.status(409).json({ error: 'This author has not configured a payout account.' });
+            }
+
+            const reference = createPaystackReference('gw');
+            const callbackUrl = process.env.PAYSTACK_CALLBACK_URL?.trim();
+            const paystackData = await initializePaystackTransaction({
+                email: user.email,
+                amount,
+                currency: 'NGN',
+                reference,
+                ...(callbackUrl ? { callback_url: callbackUrl } : {}),
+                ...(subaccount ? { subaccount } : {}),
+                metadata: {
+                    user_id: user.id,
+                    email: user.email.trim().toLowerCase(),
+                    work_id: work.id,
+                    flow_type: 'book'
+                }
+            });
+            return res.json({
+                authorization_url: paystackData.authorization_url,
+                reference: paystackData.reference
+            });
+        }
+
+        if (typeof planId !== 'string' || !planId.trim()) {
+            return res.status(400).json({ error: 'A subscription plan is required.' });
+        }
+        const { data: profile, error: profileError } = await supabaseAdmin
+            .from('profiles')
+            .select('is_subscribed')
+            .eq('id', user.id)
+            .maybeSingle();
+        if (profileError) throw profileError;
+        if (profile?.is_subscribed === true) {
+            return res.status(409).json({ error: 'You already have an active subscription.' });
+        }
+
+        const { data: plan, error: planError } = await supabaseAdmin
+            .from('subscription_plans')
+            .select('id, amount_ngn, paystack_plan_code, active')
+            .eq('id', planId.trim())
+            .maybeSingle();
+        if (planError) throw planError;
+        if (!plan || plan.active !== true) {
+            return res.status(404).json({ error: 'This subscription plan is not available.' });
+        }
+        const amount = getPriceInKobo(plan.amount_ngn);
+        if (!amount || !plan.paystack_plan_code) {
+            return res.status(409).json({ error: 'This subscription plan has invalid payment details.' });
+        }
+
+        const secretKey = process.env.PAYSTACK_SECRET_KEY;
+        if (!secretKey) throw Object.assign(new Error('Paystack checkout is not configured.'), { status: 503 });
+        const planResponse = await fetch(
+            `https://api.paystack.co/plan/${encodeURIComponent(plan.paystack_plan_code)}`,
+            { headers: { Authorization: `Bearer ${secretKey}` } }
+        );
+        const planResult = await planResponse.json();
+        if (!planResponse.ok || !planResult.status ||
+            Number(planResult.data?.amount) !== amount ||
+            String(planResult.data?.currency || '').toUpperCase() !== 'NGN') {
+            console.error('Configured Paystack plan amount does not match the Supabase plan.');
+            return res.status(409).json({ error: 'This subscription plan is not configured for the current price.' });
+        }
+
+        const reference = createPaystackReference('gw_sub');
+        const callbackUrl = process.env.PAYSTACK_CALLBACK_URL?.trim();
+        const paystackData = await initializePaystackTransaction({
+            email: user.email,
+            amount,
+            currency: 'NGN',
+            plan: plan.paystack_plan_code,
+            reference,
+            ...(callbackUrl ? { callback_url: callbackUrl } : {}),
+            metadata: {
+                user_id: user.id,
+                email: user.email.trim().toLowerCase(),
+                plan_id: plan.id,
+                flow_type: 'subscription'
+            }
+        });
+        return res.json({
+            authorization_url: paystackData.authorization_url,
+            reference: paystackData.reference
+        });
+    } catch (error) {
+        console.error('Paystack checkout initialization failed:', error?.stack || error);
+        return res.status(error.status || 500).json({
+            error: error.message || 'Could not start checkout.'
+        });
+    }
+});
 
 const MAX_SMALL_BOOK_UPLOAD_BYTES = 50 * 1024 * 1024;
 const R2_UPLOAD_THRESHOLD_BYTES = 45 * 1024 * 1024;
@@ -1574,51 +1834,77 @@ app.post('/webhook/paystack', async (req, res) => {
     try {
         const paystackSignature = req.headers['x-paystack-signature'];
         const secretKey = process.env.PAYSTACK_SECRET_KEY;
+        if (!secretKey || typeof paystackSignature !== 'string') {
+            return res.status(401).send('Invalid signature');
+        }
 
         const hash = crypto.createHmac('sha512', secretKey)
             .update(JSON.stringify(req.body))
             .digest('hex');
 
-        if (hash !== paystackSignature) {
+        const expectedSignature = Buffer.from(hash, 'hex');
+        const receivedSignature = Buffer.from(paystackSignature, 'hex');
+        if (expectedSignature.length !== receivedSignature.length ||
+            !crypto.timingSafeEqual(expectedSignature, receivedSignature)) {
             console.warn("⚠️ Unauthorized webhook signature attempt blocked.");
             return res.status(401).send('Invalid signature');
         }
 
         const event = req.body;
 
-        if (event.event === 'charge.success') {
-            const customerEmail = event.data.customer.email.trim().toLowerCase();
-            console.log(`💰 Payment confirmed via webhook for: ${customerEmail}`);
+        if (event.event !== 'charge.success') return res.sendStatus(200);
 
-            const { data: authUsers, error: listError } = await supabaseAdmin.auth.admin.listUsers();
+        const reference = event.data?.reference;
+        if (typeof reference !== 'string' || !reference.startsWith('gw_')) {
+            console.warn('Ignoring a Paystack success event without a backend-generated checkout reference.');
+            return res.sendStatus(200);
+        }
+        const transaction = await verifyPaystackTransaction(reference);
+        const metadata = transaction.metadata || {};
+        const customerEmail = String(transaction.customer?.email || '').trim().toLowerCase();
+        if (!customerEmail || typeof metadata.user_id !== 'string' ||
+            !['book', 'subscription'].includes(metadata.flow_type)) {
+            console.warn(`Ignoring Paystack reference ${reference} without verified checkout metadata.`);
+            return res.sendStatus(200);
+        }
 
-            if (listError) {
-                console.error("Error listing Supabase users:", listError);
-                return res.status(500).send('Database error');
-            }
+        const { data: { user: targetUser }, error: userError } =
+            await supabaseAdmin.auth.admin.getUserById(metadata.user_id);
+        if (userError || !targetUser || !targetUser.email_confirmed_at ||
+            String(targetUser.email || '').trim().toLowerCase() !== customerEmail ||
+            String(metadata.email || '').trim().toLowerCase() !== customerEmail) {
+            console.error(`Paystack reference ${reference} does not map to a verified Supabase user.`);
+            return res.status(400).send('Verified purchaser could not be confirmed');
+        }
 
-            let targetUser = authUsers?.users?.find(u => u.email.toLowerCase() === customerEmail);
+        if (String(transaction.currency || '').trim().toUpperCase() !== 'NGN' ||
+            String(event.data?.currency || '').trim().toUpperCase() !==
+                String(transaction.currency || '').trim().toUpperCase() ||
+            Number(transaction.amount) !== Number(event.data?.amount)) {
+            console.error(`Paystack reference ${reference} has inconsistent amount or currency data.`);
+            return res.status(400).send('Verified transaction details do not match');
+        }
 
-            if (!targetUser) {
-                console.log(`👤 User ${customerEmail} not found in Supabase Auth. Auto-creating account...`);
+        console.log(`💰 Payment confirmed via webhook for: ${customerEmail}`);
+        const amountPaid = Number(transaction.amount) / 100;
 
-                const { data: createdUser, error: createError } = await supabaseAdmin.auth.admin.createUser({
-                    email: customerEmail,
-                    email_confirm: true
-                });
-
-                if (createError) {
-                    console.error("❌ Failed to auto-create user:", createError);
-                    return res.status(500).send('User creation failed');
+        if (metadata.flow_type === 'book') {
+                const corpusId = metadata.work_id || metadata.corpus_id;
+                if (typeof corpusId !== 'string' || !corpusId) {
+                    console.error(`Paystack book reference ${reference} is missing its work ID.`);
+                    return res.status(400).send('Book metadata is incomplete');
                 }
-                targetUser = createdUser.user;
-            }
-
-            const metadata = event.data.metadata || {};
-            if (metadata.corpus_id) {
-                const corpusId = metadata.corpus_id;
-                const amountPaid = event.data.amount / 100;
-                const reference = event.data.reference;
+                const { data: pricedWork, error: pricedWorkError } = await supabaseAdmin
+                    .from('works')
+                    .select('id, price, access_type')
+                    .eq('id', corpusId)
+                    .maybeSingle();
+                if (pricedWorkError) throw pricedWorkError;
+                if (!pricedWork || pricedWork.access_type !== 'purchase' ||
+                    getPriceInKobo(pricedWork.price) !== Number(transaction.amount)) {
+                    console.error(`Paystack book reference ${reference} does not match the current book price.`);
+                    return res.status(400).send('Verified book amount does not match');
+                }
 
                 const { error: purchaseError } = await supabaseAdmin
                     .from('user_purchases')
@@ -1798,7 +2084,23 @@ app.post('/webhook/paystack', async (req, res) => {
                 }
             }
 
-            else if (metadata.is_subscription || event.data.plan) {
+            else if (metadata.flow_type === 'subscription') {
+                const { data: plan, error: planError } = await supabaseAdmin
+                    .from('subscription_plans')
+                    .select('id, amount_ngn, active, paystack_plan_code')
+                    .eq('id', metadata.plan_id)
+                    .maybeSingle();
+                if (planError) throw planError;
+                const verifiedPlan = transaction.plan ?? event.data?.plan;
+                const verifiedPlanCode = typeof verifiedPlan === 'string'
+                    ? verifiedPlan
+                    : verifiedPlan?.plan_code;
+                if (!plan || plan.active !== true ||
+                    getPriceInKobo(plan.amount_ngn) !== Number(transaction.amount) ||
+                    plan.paystack_plan_code !== verifiedPlanCode) {
+                    console.error(`Paystack subscription reference ${reference} does not match its Supabase plan.`);
+                    return res.status(400).send('Verified subscription amount does not match');
+                }
                 const { error: updateError } = await supabaseAdmin
                     .from('profiles')
                     .update({ is_subscribed: true })
@@ -1811,9 +2113,7 @@ app.post('/webhook/paystack', async (req, res) => {
 
                 console.log(`⭐ Success! User ${targetUser.id} (${customerEmail}) upgraded to Premium subscription.`);
             }
-
-            res.sendStatus(200);
-        }
+        return res.sendStatus(200);
     } catch (err) {
         console.error("Webhook processing error:", err);
         res.status(500).send('Server error');
